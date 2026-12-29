@@ -94,6 +94,7 @@ def merge_and_export_gguf(
         base_model_id,
         dtype=torch.bfloat16,
         device_map="cpu",
+        use_kernels=False,
     )
     tokenizer = AutoTokenizer.from_pretrained(base_model_id)
     peft_model = PeftModel.from_pretrained(base_model, str(adapter_dir))
