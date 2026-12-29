@@ -24,6 +24,9 @@ dev = [
   "pytest>=8.3",
 ]
 
+[project.scripts]
+localmind-ml = "localmind_ml.cli:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
