@@ -1,0 +1,97 @@
+from pathlib import Path
+
+from localmind_ml.data.schema import RagExample
+from localmind_ml.training.config import load_train_config
+from localmind_ml.training.formatting import filter_overlength_examples, format_sft_example
+from localmind_ml.training.train_qlora import run_qlora_training
+
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "qwen3_1_7b_qlora.yaml"
+SHARED_DIR = Path(__file__).resolve().parents[2] / "shared"
+
+
+def test_qlora_config_pins_rtx4060_spec_values():
+    cfg = load_train_config(CONFIG_PATH)
+    assert cfg.base_model_id == "Qwen/Qwen3-1.7B"
+    assert cfg.lora_r == 16
+    assert cfg.lora_alpha == 32
+    assert cfg.lora_dropout == 0.05
+    assert cfg.max_seq_length == 2048
+    assert cfg.per_device_train_batch_size == 1
+    assert cfg.gradient_accumulation_steps == 16
+    assert cfg.learning_rate == 2e-4
+    assert cfg.seed == 42
+
+
+def test_format_sft_example_includes_system_user_assistant():
+    ex = RagExample(
+        example_id="ex-1",
+        source_doc_id="doc-1",
+        slice_name="vi_qa",
+        language="vi",
+        query="Thời hạn bảo hành?",
+        chunks=[{"source_name": "hd.pdf", "content_raw": "Bảo hành 24 tháng.", "page_number": 2}],
+        reference_answer="24 tháng [Nguồn #1].",
+        expected_citations=[1],
+        is_unanswerable=False,
+        thinking=False,
+    )
+    formatted = format_sft_example(ex, shared_dir=SHARED_DIR)
+    roles = [m["role"] for m in formatted["messages"]]
+    assert roles == ["system", "user", "assistant"]
+    assert "[Nguồn #1 | hd.pdf | trang 2]" in formatted["messages"][1]["content"]
+    assert formatted["messages"][2]["content"] == "24 tháng [Nguồn #1]."
+
+
+def test_filter_overlength_never_silently_truncates_target_answer():
+    short = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok [Nguồn #1]"}]}
+    too_long = {
+        "messages": [
+            {"role": "user", "content": "x " * 2200},
+            {"role": "assistant", "content": "ok [Nguồn #4]"},
+        ]
+    }
+    kept, dropped = filter_overlength_examples(
+        [short, too_long],
+        token_counter=lambda m: sum(len(x["content"].split()) for x in m["messages"]),
+        max_seq_length=2048,
+    )
+    assert len(kept) == 1
+    assert dropped == 1
+
+
+def test_run_qlora_training_dry_run_validates_without_gpu(tmp_path: Path):
+    import json
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    sample = {
+        "example_id": "ex-1",
+        "source_doc_id": "doc-1",
+        "slice_name": "vi_qa",
+        "language": "vi",
+        "query": "Hỏi?",
+        "chunks": [{"source_name": "a.txt", "content_raw": "Nội dung.", "page_number": 1}],
+        "reference_answer": "Đáp [Nguồn #1].",
+        "expected_citations": [1],
+        "is_unanswerable": False,
+        "thinking": False,
+    }
+    (data_dir / "train.jsonl").write_text(json.dumps(sample, ensure_ascii=False) + "\n", encoding="utf-8")
+    (data_dir / "val.jsonl").write_text(json.dumps(sample, ensure_ascii=False) + "\n", encoding="utf-8")
+    (data_dir / "dataset_manifest.json").write_text(
+        json.dumps({"snapshot_sha256": "c" * 64}), encoding="utf-8"
+    )
+
+    cfg = load_train_config(CONFIG_PATH).model_copy(
+        update={
+            "train_jsonl": str(data_dir / "train.jsonl"),
+            "val_jsonl": str(data_dir / "val.jsonl"),
+            "dataset_manifest": str(data_dir / "dataset_manifest.json"),
+            "output_dir": str(tmp_path / "out"),
+            "mlflow_tracking_uri": f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}",
+        }
+    )
+    result = run_qlora_training(cfg, dry_run=True)
+    assert result["dry_run"] is True
+    assert result["train_kept"] == 1
+    assert result["train_dropped"] == 0
