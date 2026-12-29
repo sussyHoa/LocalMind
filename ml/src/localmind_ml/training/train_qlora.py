@@ -168,6 +168,7 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
         config.base_model_id,
         quantization_config=bnb_config,
         device_map={"": 0},
+        use_kernels=False,
     )
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=config.gradient_checkpointing)
 
