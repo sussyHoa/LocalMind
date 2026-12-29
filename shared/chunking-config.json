@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "chunk_size_chars": 1000,
+  "chunk_overlap_chars": 160,
+  "separators": ["\n## ", "\n# ", "\n\n", "\n", ". ", " "],
+  "vietnamese_normalization": {
+    "lowercase": true,
+    "unicode_form": "NFD",
+    "strip_combining_marks": true,
+    "map_d_stroke": true,
+    "collapse_whitespace": true
+  }
+}
