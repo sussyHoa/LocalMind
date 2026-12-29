@@ -1,7 +1,7 @@
 # LocalMind — On-Device / Offline AI Assistant & Personal Knowledge Base for Android
 
 - **Date:** 2026-12-29
-- **Status:** Ready for User Approval (Builder Check Passed)
+- **Status:** Approved (Training-First Rollout)
 - **Target Repo:** `d:\project AI`
 - **Working Name:** `LocalMind` (`com.localmind.app`) *(Author's call — user may rename at any time)*
 
@@ -61,9 +61,9 @@ The user wants two things to be true at once:
 | **Model Family** | **Qwen3 family (`0.6B` / `1.7B` / `4B` GGUF)** | Qwen3 family (GGUF) | Gemma 3 (`1B` / `4B` `.litertlm`) |
 | **Why Chosen / Rejected** | **Selected:** Zero bridge overhead, saves ~80–150 MB baseline RAM vs Flutter (crucial for 4–6 GB devices), direct JNI cancellation & native RAM/tok/s telemetry, seamless custom QLoRA → GGUF export. | Rejected for v1: Higher baseline RAM overhead and extra FFI/build complexity; user confirmed Android-first. | Rejected for v1: Exporting custom LoRA fine-tuned weights to LiteRT is more rigid than GGUF, and Qwen3 offers stronger Vietnamese quality + native Thinking Mode toggle. |
 
-**ML Rollout Approach (Confirmed by User):**
-- **Phase 1 (Baseline End-to-End):** Package & verify base `Qwen3` GGUF artifacts (`0.6B`, `1.7B`, `4B`) + SHA-256 manifest + baseline bilingual eval in MLflow → get full Android app running end-to-end on OPPO Find X9 first.
-- **Phase 2 (QLoRA Fine-Tuning):** Run 4-bit QLoRA fine-tuning on RTX 4060 8 GB primarily targeting **`Qwen3-1.7B`** (the mainstream 6–8 GB RAM hero model) to boost Vietnamese grounded RAG, exact citation formatting, and anti-hallucination abstention → export GGUF → run MLflow A/B comparison & fail-closed promotion gates across all 3 tiers.
+**ML Rollout Approach (Confirmed by User — Training-First):**
+- **Phase 1 (Training-First — `ml/` & `shared/`):** Build the free ~2,000-example bilingual VI/EN Grounded RAG dataset, run 4-bit QLoRA fine-tuning on RTX 4060 8 GB for **`Qwen/Qwen3-1.7B`** (creating **`LocalMind-1.7B`**), quantize to `GGUF Q4_K_M`, and prove quality gains over base `Qwen3-1.7B` in MLflow via fail-closed promotion gates (~1–2 hours total local GPU runtime).
+- **Phase 2 (Android App — `app/`):** Build the native Android (Kotlin + Jetpack Compose + `llama.cpp` JNI) app with 3-tier hardware adaptation and deploy the user's own fine-tuned **`LocalMind-1.7B`** (plus Tier 1 `Qwen3-0.6B` and Tier 3 `Qwen3-4B` options, with base `Qwen3-1.7B` kept as benchmark baseline/rollback) onto the OPPO Find X9.
 
 ---
 
