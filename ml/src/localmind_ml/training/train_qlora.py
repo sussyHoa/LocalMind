@@ -1,8 +1,11 @@
-"""QLoRA 4-bit SFT runner for LocalMind (lazy GPU imports for fast CPU tests)."""
+"""QLoRA 4-bit SFT runner for LocalMind (Transformers v5-compatible, lazy GPU imports)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +25,61 @@ def _load_jsonl_examples(path: Path) -> list[RagExample]:
 
 
 def _approx_token_count(item: dict[str, Any]) -> int:
-    # Conservative char-to-token heuristic for CPU dry-run validation
     total_chars = sum(len(m["content"]) for m in item["messages"])
     return max(1, total_chars // 3)
+
+
+def count_chat_tokens(tokenizer: Any, item: dict[str, Any]) -> int:
+    """Count exact token length across both Transformers v4 (list[int]) and v5 (BatchEncoding/dict)."""
+    rendered = tokenizer.apply_chat_template(
+        item["messages"], tokenize=True, add_generation_prompt=False
+    )
+    if isinstance(rendered, Mapping) and "input_ids" in rendered:
+        ids = rendered["input_ids"]
+    elif hasattr(rendered, "input_ids"):
+        ids = rendered.input_ids
+    else:
+        ids = rendered
+    if isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], (list, tuple)):
+        return len(ids[0])
+    return len(ids)
+
+
+def build_sft_kwargs(config: QloraTrainConfig, output_dir: Path) -> dict[str, Any]:
+    """Build Transformers v5 / TRL SFTConfig kwargs (warmup_steps accepts float ratio)."""
+    return {
+        "output_dir": str(output_dir),
+        "max_length": config.max_seq_length,
+        "per_device_train_batch_size": config.per_device_train_batch_size,
+        "gradient_accumulation_steps": config.gradient_accumulation_steps,
+        "learning_rate": config.learning_rate,
+        "lr_scheduler_type": config.lr_scheduler_type,
+        "warmup_steps": config.warmup_ratio,
+        "num_train_epochs": config.num_train_epochs,
+        "bf16": config.bf16,
+        "gradient_checkpointing": config.gradient_checkpointing,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
+        "eval_strategy": "epoch",
+        "logging_steps": config.logging_steps,
+        "save_strategy": config.save_strategy,
+        "seed": config.seed,
+        "assistant_only_loss": True,
+        "report_to": "none",
+    }
+
+
+def _git_sha() -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        return proc.stdout.strip()
+    except Exception:
+        return "unknown"
 
 
 def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[str, Any]:
@@ -39,6 +94,10 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
     dataset_sha = ""
     if manifest_path.exists():
         dataset_sha = json.loads(manifest_path.read_text(encoding="utf-8")).get("snapshot_sha256", "")
+
+    config_sha = hashlib.sha256(
+        json.dumps(config.model_dump(), sort_keys=True).encode("utf-8")
+    ).hexdigest()[:12]
 
     train_examples = _load_jsonl_examples(train_path)
     val_examples = _load_jsonl_examples(val_path)
@@ -56,6 +115,7 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
             "dry_run": True,
             "base_model_id": config.base_model_id,
             "dataset_sha256": dataset_sha,
+            "config_sha256": config_sha,
             "train_kept": len(train_kept),
             "train_dropped": train_dropped,
             "val_kept": len(val_kept),
@@ -70,23 +130,24 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
     from trl import SFTConfig, SFTTrainer
 
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "CUDA GPU not available. Install CUDA PyTorch and run with `uv run --no-sync` (see ml/README.md)."
+        )
+
     torch.manual_seed(config.seed)
     tokenizer = AutoTokenizer.from_pretrained(config.base_model_id)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    def _real_token_count(item: dict[str, Any]) -> int:
-        rendered = tokenizer.apply_chat_template(
-            item["messages"], tokenize=True, add_generation_prompt=False
-        )
-        return len(rendered)
-
     train_kept, train_dropped = filter_overlength_examples(
-        train_fmt, _real_token_count, config.max_seq_length
+        train_fmt, lambda item: count_chat_tokens(tokenizer, item), config.max_seq_length
     )
     val_kept, val_dropped = filter_overlength_examples(
-        val_fmt, _real_token_count, config.max_seq_length
+        val_fmt, lambda item: count_chat_tokens(tokenizer, item), config.max_seq_length
     )
+    if not train_kept:
+        raise ValueError("All training examples exceeded max_seq_length; nothing to train.")
 
     compute_dtype = torch.bfloat16 if config.bnb_4bit_compute_dtype == "bfloat16" else torch.float16
     bnb_config = BitsAndBytesConfig(
@@ -98,7 +159,7 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
     model = AutoModelForCausalLM.from_pretrained(
         config.base_model_id,
         quantization_config=bnb_config,
-        device_map="auto",
+        device_map={"": 0},
     )
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=config.gradient_checkpointing)
 
@@ -116,23 +177,7 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
 
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    sft_args = SFTConfig(
-        output_dir=str(output_dir),
-        max_length=config.max_seq_length,
-        per_device_train_batch_size=config.per_device_train_batch_size,
-        gradient_accumulation_steps=config.gradient_accumulation_steps,
-        learning_rate=config.learning_rate,
-        lr_scheduler_type=config.lr_scheduler_type,
-        warmup_ratio=config.warmup_ratio,
-        num_train_epochs=config.num_train_epochs,
-        bf16=config.bf16,
-        gradient_checkpointing=config.gradient_checkpointing,
-        logging_steps=config.logging_steps,
-        save_strategy=config.save_strategy,
-        seed=config.seed,
-        assistant_only_loss=True,
-        report_to="none",
-    )
+    sft_args = SFTConfig(**build_sft_kwargs(config, output_dir))
 
     mlflow.set_tracking_uri(config.mlflow_tracking_uri)
     mlflow.set_experiment(config.mlflow_experiment)
@@ -141,6 +186,8 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
             {
                 "base_model_id": config.base_model_id,
                 "dataset_sha256": dataset_sha,
+                "config_sha256": config_sha,
+                "git_sha": _git_sha(),
                 "lora_r": config.lora_r,
                 "lora_alpha": config.lora_alpha,
                 "max_seq_length": config.max_seq_length,
@@ -162,14 +209,18 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
             peft_config=lora_config,
         )
         train_result = trainer.train()
+        eval_metrics = trainer.evaluate()
         trainer.model.save_pretrained(str(output_dir))
         tokenizer.save_pretrained(str(output_dir))
         mlflow.log_metric("train_loss", float(train_result.training_loss))
+        if "eval_loss" in eval_metrics:
+            mlflow.log_metric("eval_loss", float(eval_metrics["eval_loss"]))
         return {
             "dry_run": False,
             "run_id": run.info.run_id,
             "adapter_dir": str(output_dir),
             "train_loss": float(train_result.training_loss),
+            "eval_loss": float(eval_metrics["eval_loss"]) if "eval_loss" in eval_metrics else None,
             "train_kept": len(train_kept),
             "train_dropped": train_dropped,
         }

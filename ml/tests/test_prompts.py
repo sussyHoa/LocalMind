@@ -50,3 +50,10 @@ def test_build_rag_messages_matches_golden_fixtures():
         )
         assert case["expected_header"] in msgs[1]["content"]
         assert case["expected_think_control"] in msgs[1]["content"]
+
+
+def test_build_rag_messages_auto_detects_english_query():
+    chunks = [Chunk("c1", "d1", "guide.md", 0, "Battery lasts 18 hours.", "battery lasts 18 hours.")]
+    msgs = build_rag_messages("How long does the battery last on one charge?", chunks, language="auto", shared_dir=SHARED_DIR)
+    assert "[Source #1 | guide.md]" in msgs[1]["content"]
+

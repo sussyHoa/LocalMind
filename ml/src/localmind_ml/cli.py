@@ -6,7 +6,7 @@ import argparse
 import json
 import subprocess
 import sys
-import time
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,68 @@ def _save_eval_summary(summary: EvalSummary, path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
+
+
+def build_llama_cli_command(
+    llama_cli: Path,
+    gguf: Path,
+    prompt_file: Path,
+    n_predict: int,
+    n_ctx: int,
+) -> list[str]:
+    """Build non-interactive single-turn llama-cli command reading UTF-8 prompt from file."""
+    return [
+        str(llama_cli),
+        "-m",
+        str(gguf),
+        "-f",
+        str(prompt_file),
+        "-n",
+        str(n_predict),
+        "-c",
+        str(n_ctx),
+        "--temp",
+        "0.0",
+        "--single-turn",
+        "--no-display-prompt",
+    ]
+
+
+def _run_llama_completion(llama_cli: Path, gguf: Path, prompt: str, n_predict: int, n_ctx: int) -> str:
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as tf:
+        tf.write(prompt)
+        prompt_path = Path(tf.name)
+    try:
+        cmd = build_llama_cli_command(llama_cli, gguf, prompt_path, n_predict, n_ctx)
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+        return proc.stdout.strip()
+    finally:
+        prompt_path.unlink(missing_ok=True)
+
+
+def _run_llama_bench_tps(llama_bench: Path, gguf: Path) -> float:
+    """Measure steady-state decode tok/s via llama-bench (not cold model-load time)."""
+    proc = subprocess.run(
+        [str(llama_bench), "-m", str(gguf), "-p", "256", "-n", "128", "-o", "json"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    rows = json.loads(proc.stdout)
+    for row in rows:
+        if row.get("n_gen", 0) > 0:
+            return float(row["avg_ts"])
+    return 0.0
 
 
 def _cmd_build_data(args: argparse.Namespace) -> int:
@@ -97,31 +159,6 @@ def _cmd_export_gguf(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_llama_completion(llama_cli: Path, gguf: Path, prompt: str, n_predict: int, n_ctx: int) -> str:
-    proc = subprocess.run(
-        [
-            str(llama_cli),
-            "-m",
-            str(gguf),
-            "-p",
-            prompt,
-            "-n",
-            str(n_predict),
-            "-c",
-            str(n_ctx),
-            "--temp",
-            "0.0",
-            "--no-display-prompt",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
 def _cmd_eval_gguf(args: argparse.Namespace) -> int:
     gguf_path = Path(args.gguf)
     test_path = Path(args.test_jsonl)
@@ -129,7 +166,12 @@ def _cmd_eval_gguf(args: argparse.Namespace) -> int:
     sha256 = compute_sha256(gguf_path)
 
     records: list[EvalRecord] = []
-    decode_tps = float(args.override_tps) if args.override_tps is not None else 0.0
+    if args.override_tps is not None:
+        decode_tps = float(args.override_tps)
+    elif args.llama_bench:
+        decode_tps = _run_llama_bench_tps(Path(args.llama_bench), gguf_path)
+    else:
+        decode_tps = 0.0
 
     if args.predictions_jsonl:
         preds: dict[str, str] = {}
@@ -154,8 +196,6 @@ def _cmd_eval_gguf(args: argparse.Namespace) -> int:
             )
     else:
         llama_cli = Path(args.llama_cli)
-        total_chars = 0
-        t0 = time.perf_counter()
         lines = [ln for ln in test_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
         if args.max_samples:
             lines = lines[: args.max_samples]
@@ -175,9 +215,12 @@ def _cmd_eval_gguf(args: argparse.Namespace) -> int:
                 for i, ch in enumerate(ex.chunks)
             ]
             msgs = build_rag_messages(ex.query, chunks, language=ex.language, thinking=False)
-            prompt = f"<|im_start|>system\n{msgs[0]['content']}<|im_end|>\n<|im_start|>user\n{msgs[1]['content']}<|im_end|>\n<|im_start|>assistant\n"
+            prompt = (
+                f"<|im_start|>system\n{msgs[0]['content']}<|im_end|>\n"
+                f"<|im_start|>user\n{msgs[1]['content']}<|im_end|>\n"
+                "<|im_start|>assistant\n"
+            )
             pred = _run_llama_completion(llama_cli, gguf_path, prompt, n_predict=args.n_predict, n_ctx=args.n_ctx)
-            total_chars += len(pred)
             records.append(
                 EvalRecord(
                     example_id=ex.example_id,
@@ -189,9 +232,6 @@ def _cmd_eval_gguf(args: argparse.Namespace) -> int:
                     predicted_answer=pred,
                 )
             )
-        elapsed = max(1e-3, time.perf_counter() - t0)
-        if decode_tps <= 0.0:
-            decode_tps = (total_chars / 4.0) / elapsed
 
     summary = evaluate_predictions(records, artifact_size_mb=size_mb, eval_decode_tps=decode_tps)
     if args.output_json:
@@ -205,7 +245,19 @@ def _cmd_eval_gguf(args: argparse.Namespace) -> int:
         summary=summary,
         artifacts=[Path(args.output_json)] if args.output_json else None,
     )
-    print(json.dumps({"run_id": run_id, "overall": summary.overall, "by_slice": summary.by_slice, "artifact_size_mb": summary.artifact_size_mb, "eval_decode_tps": summary.eval_decode_tps}, ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "overall": summary.overall,
+                "by_slice": summary.by_slice,
+                "artifact_size_mb": summary.artifact_size_mb,
+                "eval_decode_tps": summary.eval_decode_tps,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 
@@ -254,6 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--run-name", required=True)
     p_eval.add_argument("--predictions-jsonl", default="")
     p_eval.add_argument("--llama-cli", default="llama-cli")
+    p_eval.add_argument("--llama-bench", default="")
     p_eval.add_argument("--n-predict", type=int, default=256)
     p_eval.add_argument("--n-ctx", type=int, default=4096)
     p_eval.add_argument("--max-samples", type=int, default=0)

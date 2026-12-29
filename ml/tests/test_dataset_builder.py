@@ -65,3 +65,92 @@ def test_build_sft_dataset_deterministic_snapshot_and_scrubs_pii(tmp_path: Path)
     assert (tmp_path / "run1" / "val.jsonl").exists()
     assert (tmp_path / "run1" / "test.jsonl").exists()
     assert (tmp_path / "run1" / "dataset_manifest.json").exists()
+
+
+def test_assemble_from_qa_rows_has_no_cross_split_leakage_or_filename_shortcuts():
+    from localmind_ml.data.builder import _assemble_from_qa_rows, build_sft_dataset
+
+    vi_rows = []
+    en_rows = []
+    for i in range(12):
+        # Same article title has both answerable and unanswerable rows
+        vi_rows.append(
+            {
+                "title": f"ArtVI_{i}",
+                "context": ("Đoạn mở đầu dài. " * 70) + "Đáp án đúng ở cuối đoạn văn.",
+                "question": f"Câu hỏi Việt {i}?",
+                "answers": {"text": ["Đáp án đúng"], "answer_start": [len("Đoạn mở đầu dài. " * 70)]},
+            }
+        )
+        vi_rows.append(
+            {
+                "title": f"ArtVI_{i}",
+                "context": "Nội dung bài viết Việt không chứa đáp án.",
+                "question": f"Câu hỏi không trả lời được {i}?",
+                "answers": {"text": [], "answer_start": []},
+            }
+        )
+        en_rows.append(
+            {
+                "title": f"ArtEN_{i}",
+                "context": f"English article body {i} with clear answer fact.",
+                "question": f"English question {i}?",
+                "answers": {"text": ["clear answer fact"], "answer_start": [26]},
+            }
+        )
+        en_rows.append(
+            {
+                "title": f"ArtEN_{i}",
+                "context": f"English article body {i} without answer.",
+                "question": f"Unanswerable English {i}?",
+                "answers": {"text": [], "answer_start": []},
+            }
+        )
+
+    examples = _assemble_from_qa_rows(vi_rows, en_rows, target_size=24, seed=42)
+    splits = group_split_by_doc_id(examples, seed=42)
+    train_docs = {e.source_doc_id for e in splits["train"]}
+    val_docs = {e.source_doc_id for e in splits["val"]}
+    test_docs = {e.source_doc_id for e in splits["test"]}
+    assert train_docs.isdisjoint(val_docs)
+    assert train_docs.isdisjoint(test_docs)
+    assert val_docs.isdisjoint(test_docs)
+    for ex in examples:
+        # No slice/label prefix shortcuts in source_name
+        for ch in ex.chunks:
+            assert not ch["source_name"].startswith(("vi-unans-", "en-unans-", "xvi-", "xen-", "vi-", "en-"))
+        # Answerable examples never lose gold answer from truncation & stay /no_think without CoT
+        if not ex.is_unanswerable:
+            gold_chunk = ex.chunks[ex.expected_citations[0] - 1]["content_raw"]
+            ans_core = ex.reference_answer.split("[")[0].strip()
+            assert ans_core in gold_chunk
+            assert ex.thinking is False
+
+
+def test_build_sft_dataset_isolates_distractors_within_each_split(tmp_path: Path):
+    import json
+
+    from localmind_ml.data.builder import attach_in_split_distractors
+
+    examples = [_make_example(i, f"doc-{i}", text=f"UNIQUE_BODY_{i}") for i in range(20)]
+    splits = group_split_by_doc_id(examples, seed=42)
+    isolated = attach_in_split_distractors(splits, distractors_per_example=1, seed=42)
+
+    test_bodies = {
+        ch["content_raw"]
+        for ex in isolated["test"]
+        for ch in ex.chunks
+        if ch["content_raw"].startswith("UNIQUE_BODY_")
+        and int(ch["content_raw"].split("_")[-1]) in {int(e.source_doc_id.split("-")[-1]) for e in splits["test"]}
+    }
+    for ex in isolated["train"]:
+        for ch in ex.chunks:
+            assert ch["content_raw"] not in test_bodies
+
+    # Also ensure build_sft_dataset writes clean splits
+    m = build_sft_dataset(examples, tmp_path / "iso", seed=42)
+    assert m["total_examples"] == 20
+    loaded_train = [json.loads(line) for line in (tmp_path / "iso" / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(loaded_train) == m["split_counts"]["train"]
+
+

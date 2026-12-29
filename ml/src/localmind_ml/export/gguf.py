@@ -21,6 +21,21 @@ def compute_sha256(path: Path, chunk_size: int = 1_048_576) -> str:
     return hasher.hexdigest()
 
 
+def resolve_llama_quantize(llama_cpp_dir: Path) -> Path:
+    """Locate llama-quantize executable across Windows prebuilt, CMake Release, and POSIX layouts."""
+    candidates = [
+        llama_cpp_dir / "llama-quantize.exe",
+        llama_cpp_dir / "build" / "bin" / "Release" / "llama-quantize.exe",
+        llama_cpp_dir / "build" / "bin" / "llama-quantize.exe",
+        llama_cpp_dir / "build" / "bin" / "llama-quantize",
+        llama_cpp_dir / "llama-quantize",
+    ]
+    for path in candidates:
+        if path.exists():
+            return path
+    return llama_cpp_dir / "build" / "bin" / "Release" / "llama-quantize.exe"
+
+
 def build_gguf_commands(
     merged_dir: Path,
     f16_gguf: Path,
@@ -30,10 +45,7 @@ def build_gguf_commands(
 ) -> list[list[str]]:
     """Build llama.cpp conversion (HF -> F16 GGUF) and quantization commands."""
     convert_script = llama_cpp_dir / "convert_hf_to_gguf.py"
-    quantize_bin = llama_cpp_dir / "build" / "bin" / "Release" / "llama-quantize.exe"
-    if not quantize_bin.exists():
-        alt = llama_cpp_dir / "build" / "bin" / "llama-quantize"
-        quantize_bin = alt if alt.exists() else (llama_cpp_dir / "llama-quantize")
+    quantize_bin = resolve_llama_quantize(llama_cpp_dir)
     return [
         [
             sys.executable,
@@ -61,7 +73,14 @@ def merge_and_export_gguf(
     quant_type: str = "Q4_K_M",
     output_name: str = "localmind-qwen3-1.7b-rag-v1-q4km",
 ) -> dict[str, Any]:
-    """Merge LoRA adapter into BF16 base weights, convert to GGUF, quantize, and hash."""
+    """Validate llama.cpp tools, merge LoRA into BF16 base weights, convert to GGUF, quantize, and hash."""
+    convert_script = llama_cpp_dir / "convert_hf_to_gguf.py"
+    quantize_bin = resolve_llama_quantize(llama_cpp_dir)
+    if not convert_script.exists():
+        raise FileNotFoundError(f"Missing llama.cpp converter script: {convert_script}")
+    if not quantize_bin.exists():
+        raise FileNotFoundError(f"Missing llama-quantize binary in {llama_cpp_dir}")
+
     import torch
     from peft import PeftModel
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -73,7 +92,7 @@ def merge_and_export_gguf(
 
     base_model = AutoModelForCausalLM.from_pretrained(
         base_model_id,
-        torch_dtype=torch.bfloat16,
+        dtype=torch.bfloat16,
         device_map="cpu",
     )
     tokenizer = AutoTokenizer.from_pretrained(base_model_id)

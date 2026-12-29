@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -10,9 +11,26 @@ from localmind_ml.text_processing import Chunk
 
 Language = Literal["vi", "en", "auto"]
 
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    flags=re.IGNORECASE,
+)
+_VI_STOPWORD_RE = re.compile(
+    r"\b(?:la|cua|khong|trong|nhu|the|nao|bao|nhieu|duoc|cac|nhung|tai|lieu|cau|hoi|voi|nay|cho)\b",
+    flags=re.IGNORECASE,
+)
 
-def _resolve_template_lang(language: Language) -> Literal["vi", "en"]:
-    return "en" if language == "en" else "vi"
+
+def _resolve_template_lang(language: Language, query: str = "") -> Literal["vi", "en"]:
+    if language == "en":
+        return "en"
+    if language == "vi":
+        return "vi"
+    # Auto-detect query language for template headers
+    if _VI_DIACRITIC_RE.search(query):
+        return "vi"
+    vi_hits = len(_VI_STOPWORD_RE.findall(query))
+    return "vi" if vi_hits >= 2 else "en"
 
 
 def _format_source_block(
@@ -41,7 +59,7 @@ def build_rag_messages(
 ) -> list[dict[str, str]]:
     """Build system/user chat messages with numbered citations and Qwen3 think control."""
     templates = load_prompt_templates(shared_dir)
-    lang_key = _resolve_template_lang(language)
+    lang_key = _resolve_template_lang(language, query)
     system_prompt = templates["rag_system"][language]
     think_control = templates["think_control"]["on" if thinking else "off"]
 

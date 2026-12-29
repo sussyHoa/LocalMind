@@ -65,6 +65,19 @@ def _recursive_split(text: str, separators: list[str], chunk_size: int) -> list[
     return [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)]
 
 
+def _snap_overlap_tail(text: str, max_overlap: int) -> str:
+    """Take up to max_overlap trailing chars snapped forward to a whitespace boundary."""
+    if max_overlap <= 0 or not text:
+        return ""
+    if len(text) <= max_overlap:
+        return text.strip()
+    raw_tail = text[-max_overlap:]
+    ws_idx = raw_tail.find(" ")
+    if 0 <= ws_idx < len(raw_tail) - 1:
+        return raw_tail[ws_idx + 1 :].strip()
+    return raw_tail.strip()
+
+
 def _merge_with_overlap(pieces: list[str], chunk_size: int, overlap: int) -> list[str]:
     """Merge fine pieces up to chunk_size, carrying trailing overlap chars forward."""
     if not pieces:
@@ -86,8 +99,9 @@ def _merge_with_overlap(pieces: list[str], chunk_size: int, overlap: int) -> lis
             current = candidate
         else:
             merged.append(current)
-            tail = current[-overlap:].strip() if overlap > 0 else ""
-            if tail and len(tail) + len(piece_clean) + 1 <= chunk_size:
+            budget = chunk_size - len(piece_clean) - 1
+            tail = _snap_overlap_tail(current, min(overlap, max(0, budget))) if budget > 0 else ""
+            if tail:
                 current = f"{tail} {piece_clean}".strip()
             else:
                 current = piece_clean[:chunk_size]
@@ -108,6 +122,7 @@ def chunk_document(
     """Split a document into overlapping Chunks using shared/chunking-config.json."""
     if not text or not text.strip():
         return []
+    text = unicodedata.normalize("NFC", text)
     cfg = load_chunking_config(shared_dir)
     chunk_size = int(cfg["chunk_size_chars"])
     overlap = int(cfg["chunk_overlap_chars"])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,8 @@ from typing import Any
 from localmind_ml.data.schema import RagExample
 from localmind_ml.prompts import build_rag_messages
 from localmind_ml.text_processing import Chunk, normalize_vietnamese
+
+_HEADER_INDEX_RE = re.compile(r"\[(?:Nguồn|Source)\s*#\s*(\d+)\s*\|")
 
 
 def format_sft_example(
@@ -36,6 +39,12 @@ def format_sft_example(
         thinking=example.thinking,
         shared_dir=shared_dir,
     )
+    included_indices = {int(i) for i in _HEADER_INDEX_RE.findall(messages[1]["content"])}
+    for cite_idx in example.expected_citations:
+        if cite_idx not in included_indices:
+            raise ValueError(
+                f"Example {example.example_id} references citation #{cite_idx} which was clipped out (included: {sorted(included_indices)})"
+            )
     messages.append({"role": "assistant", "content": example.reference_answer})
     return {"messages": messages, "example_id": example.example_id, "slice_name": example.slice_name}
 

@@ -37,6 +37,37 @@ def _example_has_pii(example: RagExample) -> bool:
     return any(detect_pii(t) for t in texts)
 
 
+def _neutral_source_name(canonical_doc_id: str) -> str:
+    """Derive a neutral filename without slice/label prefixes to prevent shortcut learning."""
+    digest = hashlib.sha256(canonical_doc_id.encode("utf-8")).hexdigest()[:10]
+    return f"doc_{digest}.txt"
+
+
+def _window_context_around_answer(context: str, answer_text: str, answer_start: int | None, max_chars: int = 950) -> str | None:
+    """Return a <= max_chars slice containing the full answer_text, or None if not found."""
+    context = context.strip()
+    if not context:
+        return None
+    if len(context) <= max_chars:
+        return context if answer_text in context else None
+    pos = answer_start if (answer_start is not None and 0 <= answer_start < len(context)) else context.find(answer_text)
+    if pos < 0:
+        pos = context.find(answer_text)
+    if pos < 0:
+        return None
+    end_pos = pos + len(answer_text)
+    if len(answer_text) > max_chars:
+        return None
+    pad = (max_chars - len(answer_text)) // 2
+    start = max(0, pos - pad)
+    stop = min(len(context), start + max_chars)
+    if stop < end_pos:
+        stop = min(len(context), end_pos)
+        start = max(0, stop - max_chars)
+    window = context[start:stop].strip()
+    return window if answer_text in window else None
+
+
 def group_split_by_doc_id(
     examples: list[RagExample],
     seed: int = 42,
@@ -83,6 +114,61 @@ def group_split_by_doc_id(
     return splits
 
 
+def attach_in_split_distractors(
+    splits: dict[Literal["train", "val", "test"], list[RagExample]],
+    distractors_per_example: int = 1,
+    seed: int = 42,
+    shared_dir: Path | None = None,
+) -> dict[Literal["train", "val", "test"], list[RagExample]]:
+    """Augment each split with distractor chunks sampled STRICTLY from other docs in the SAME split."""
+    rng = random.Random(seed)
+    tpl = load_prompt_templates(shared_dir)
+    updated: dict[Literal["train", "val", "test"], list[RagExample]] = {}
+
+    for split_name in ("train", "val", "test"):
+        items = splits[split_name]
+        pool: list[tuple[str, dict[str, Any]]] = []
+        seen_docs: set[str] = set()
+        for ex in items:
+            if ex.source_doc_id not in seen_docs and ex.chunks:
+                seen_docs.add(ex.source_doc_id)
+                pool.append((ex.source_doc_id, dict(ex.chunks[0])))
+
+        new_items: list[RagExample] = []
+        for ex in items:
+            candidates = [ch for doc_id, ch in pool if doc_id != ex.source_doc_id]
+            k = min(distractors_per_example, len(candidates))
+            if k == 0:
+                new_items.append(ex)
+                continue
+            distractors = [dict(ch) for ch in rng.sample(candidates, k=k)]
+            if ex.is_unanswerable:
+                chunks = [dict(ch) for ch in ex.chunks] + distractors
+                rng.shuffle(chunks)
+                new_items.append(ex.model_copy(update={"chunks": chunks}))
+            else:
+                gold_idx_old = (ex.expected_citations[0] - 1) if ex.expected_citations else 0
+                gold_chunk = dict(ex.chunks[gold_idx_old])
+                chunks = distractors + [gold_chunk]
+                rng.shuffle(chunks)
+                new_gold_idx = next(i + 1 for i, ch in enumerate(chunks) if ch is gold_chunk)
+                tag_tpl = tpl["citation_tag"][ex.language]
+                old_tag = tag_tpl.format(index=gold_idx_old + 1)
+                new_tag = tag_tpl.format(index=new_gold_idx)
+                new_ref = ex.reference_answer.replace(old_tag, new_tag)
+                new_items.append(
+                    ex.model_copy(
+                        update={
+                            "chunks": chunks,
+                            "expected_citations": [new_gold_idx],
+                            "reference_answer": new_ref,
+                        }
+                    )
+                )
+        updated[split_name] = new_items
+    return updated
+
+
 def _write_jsonl(path: Path, examples: list[RagExample]) -> str:
     lines = [
         json.dumps(ex.model_dump(), ensure_ascii=False, sort_keys=True)
@@ -98,8 +184,9 @@ def build_sft_dataset(
     output_dir: Path,
     seed: int = 42,
     ratios: tuple[float, float, float] = (0.8, 0.1, 0.1),
+    add_in_split_distractors: bool = False,
 ) -> dict[str, Any]:
-    """Scrub PII, split strictly by doc_id, write JSONL files, and return deterministic manifest."""
+    """Scrub PII, split strictly by doc_id, optionally add in-split distractors, and write JSONL snapshot."""
     output_dir.mkdir(parents=True, exist_ok=True)
     clean: list[RagExample] = []
     pii_dropped = 0
@@ -110,6 +197,9 @@ def build_sft_dataset(
             clean.append(ex)
 
     splits = group_split_by_doc_id(clean, seed=seed, ratios=ratios)
+    if add_in_split_distractors:
+        splits = attach_in_split_distractors(splits, distractors_per_example=2, seed=seed)
+
     split_hashes: dict[str, str] = {}
     split_counts: dict[str, int] = {}
     for split_name in ("train", "val", "test"):
@@ -120,11 +210,12 @@ def build_sft_dataset(
     for split_name in ("train", "val", "test"):
         snapshot_hasher.update(f"{split_name}:{split_hashes[split_name]}\n".encode("utf-8"))
 
-    slice_counts = dict(sorted(Counter(ex.slice_name for ex in clean).items()))
+    all_final = splits["train"] + splits["val"] + splits["test"]
+    slice_counts = dict(sorted(Counter(ex.slice_name for ex in all_final).items()))
     manifest: dict[str, Any] = {
         "seed": seed,
         "ratios": list(ratios),
-        "total_examples": len(clean),
+        "total_examples": len(all_final),
         "pii_dropped": pii_dropped,
         "split_counts": split_counts,
         "slice_counts": slice_counts,
@@ -138,20 +229,75 @@ def build_sft_dataset(
     return manifest
 
 
-def _sample_distractors(
-    pool: list[tuple[str, str]],
-    exclude_doc_id: str,
-    count: int,
-    rng: random.Random,
-) -> list[dict[str, Any]]:
-    candidates = [item for item in pool if item[0] != exclude_doc_id]
-    if not candidates:
-        return []
-    chosen = rng.sample(candidates, k=min(count, len(candidates)))
-    return [
-        {"source_name": f"{doc_id}.txt", "content_raw": ctx[:950], "page_number": 1}
-        for doc_id, ctx in chosen
-    ]
+def _assemble_cross_lingual_from_parallel(
+    vi_parallel: list[dict[str, Any]],
+    en_parallel: list[dict[str, Any]],
+    limit: int,
+    shared_dir: Path | None = None,
+) -> list[RagExample]:
+    """Pair parallel VI/EN rows (same ID) to create genuine cross-lingual RAG examples."""
+    tpl = load_prompt_templates(shared_dir)
+    vi_by_id = {str(r.get("id", i)): r for i, r in enumerate(vi_parallel)}
+    en_by_id = {str(r.get("id", i)): r for i, r in enumerate(en_parallel)}
+    shared_ids = sorted(set(vi_by_id.keys()) & set(en_by_id.keys()))
+    out: list[RagExample] = []
+
+    for idx, qid in enumerate(shared_ids[:limit]):
+        vr = vi_by_id[qid]
+        er = en_by_id[qid]
+        if idx % 2 == 0:
+            # VI query over EN context, answered in VI
+            ans_list = vr.get("answers", {}).get("text") or []
+            if not ans_list or not ans_list[0]:
+                continue
+            ans_en = (er.get("answers", {}).get("text") or [""])[0]
+            en_start = (er.get("answers", {}).get("answer_start") or [None])[0]
+            ctx = _window_context_around_answer(str(er["context"]), str(ans_en), en_start)
+            if not ctx:
+                continue
+            doc_id = f"xquad:{qid}"
+            tag = tpl["citation_tag"]["vi"].format(index=1)
+            out.append(
+                RagExample(
+                    example_id=f"cross-vi-en-{idx:05d}",
+                    source_doc_id=doc_id,
+                    slice_name="cross_lingual",
+                    language="vi",
+                    query=str(vr["question"]).strip(),
+                    chunks=[{"source_name": _neutral_source_name(doc_id), "content_raw": ctx, "page_number": 1}],
+                    reference_answer=f"{str(ans_list[0]).strip()} {tag}.",
+                    expected_citations=[1],
+                    is_unanswerable=False,
+                    thinking=False,
+                )
+            )
+        else:
+            # EN query over VI context, answered in EN
+            ans_list = er.get("answers", {}).get("text") or []
+            if not ans_list or not ans_list[0]:
+                continue
+            ans_vi = (vr.get("answers", {}).get("text") or [""])[0]
+            vi_start = (vr.get("answers", {}).get("answer_start") or [None])[0]
+            ctx = _window_context_around_answer(str(vr["context"]), str(ans_vi), vi_start)
+            if not ctx:
+                continue
+            doc_id = f"xquad:{qid}"
+            tag = tpl["citation_tag"]["en"].format(index=1)
+            out.append(
+                RagExample(
+                    example_id=f"cross-en-vi-{idx:05d}",
+                    source_doc_id=doc_id,
+                    slice_name="cross_lingual",
+                    language="en",
+                    query=str(er["question"]).strip(),
+                    chunks=[{"source_name": _neutral_source_name(doc_id), "content_raw": ctx, "page_number": 1}],
+                    reference_answer=f"{str(ans_list[0]).strip()} {tag}.",
+                    expected_citations=[1],
+                    is_unanswerable=False,
+                    thinking=False,
+                )
+            )
+    return out
 
 
 def _assemble_from_qa_rows(
@@ -160,74 +306,87 @@ def _assemble_from_qa_rows(
     target_size: int,
     seed: int,
     shared_dir: Path | None = None,
+    cross_lingual_examples: list[RagExample] | None = None,
 ) -> list[RagExample]:
-    """Assemble 4 balanced slices (vi_qa 45%, en_qa 20%, cross_lingual 15%, abstention 20%)."""
+    """Assemble examples using canonical source_doc_id and neutral filenames (distractors added post-split)."""
     rng = random.Random(seed)
     tpl = load_prompt_templates(shared_dir)
-    n_vi = int(target_size * 0.45)
-    n_en = int(target_size * 0.20)
-    n_cross = int(target_size * 0.15)
-    n_abst = max(1, target_size - n_vi - n_en - n_cross)
+    has_cross = bool(cross_lingual_examples)
+    if has_cross:
+        n_vi = int(target_size * 0.45)
+        n_en = int(target_size * 0.20)
+        n_cross = int(target_size * 0.15)
+        n_abst = max(1, target_size - n_vi - n_en - n_cross)
+    else:
+        n_vi = int(target_size * 0.55)
+        n_en = int(target_size * 0.25)
+        n_cross = 0
+        n_abst = max(1, target_size - n_vi - n_en)
 
-    vi_ans = [r for r in vi_rows if r.get("answers", {}).get("text")]
-    vi_unans = [r for r in vi_rows if not r.get("answers", {}).get("text")]
-    en_ans = [r for r in en_rows if r.get("answers", {}).get("text")]
-    en_unans = [r for r in en_rows if not r.get("answers", {}).get("text")]
+    def _has_answer(row: dict[str, Any]) -> bool:
+        texts = row.get("answers", {}).get("text") or []
+        return bool(texts and str(texts[0]).strip())
+
+    vi_ans = [r for r in vi_rows if _has_answer(r)]
+    vi_unans = [r for r in vi_rows if not _has_answer(r)]
+    en_ans = [r for r in en_rows if _has_answer(r)]
+    en_unans = [r for r in en_rows if not _has_answer(r)]
 
     rng.shuffle(vi_ans)
     rng.shuffle(vi_unans)
     rng.shuffle(en_ans)
     rng.shuffle(en_unans)
 
-    vi_pool = [(str(r.get("title", f"vi-{i}")), str(r["context"])) for i, r in enumerate(vi_rows[:500])]
-    en_pool = [(str(r.get("title", f"en-{i}")), str(r["context"])) for i, r in enumerate(en_rows[:500])]
-
     examples: list[RagExample] = []
 
-    def _add_answerable(rows: list[dict[str, Any]], limit: int, slice_name: str, lang: Literal["vi", "en"], pool: list[tuple[str, str]], prefix: str) -> None:
+    def _add_answerable(
+        rows: list[dict[str, Any]],
+        limit: int,
+        slice_name: str,
+        lang: Literal["vi", "en"],
+        canonical_prefix: str,
+    ) -> None:
         tag_tpl = tpl["citation_tag"][lang]
-        for idx, row in enumerate(rows[:limit]):
-            doc_id = f"{prefix}-{row.get('title', idx)}"
-            gold_ctx = str(row["context"])[:950]
+        added = 0
+        for idx, row in enumerate(rows):
+            if added >= limit:
+                break
+            raw_title = str(row.get("title") or f"doc_{idx}").strip()
+            doc_id = f"{canonical_prefix}:{raw_title}"
             answer_text = str(row["answers"]["text"][0]).strip()
-            distractors = _sample_distractors(pool, str(row.get("title", "")), rng.randint(1, 2), rng)
-            gold_chunk = {"source_name": f"{doc_id}.txt", "content_raw": gold_ctx, "page_number": 1}
-            chunks = distractors + [gold_chunk]
-            rng.shuffle(chunks)
-            gold_idx = chunks.index(gold_chunk) + 1
-            cite = tag_tpl.format(index=gold_idx)
-            ref = f"{answer_text} {cite}."
+            starts = row.get("answers", {}).get("answer_start") or [None]
+            ans_start = starts[0] if starts else None
+            gold_ctx = _window_context_around_answer(str(row["context"]), answer_text, ans_start, max_chars=950)
+            if not gold_ctx:
+                continue
+            cite = tag_tpl.format(index=1)
             examples.append(
                 RagExample(
-                    example_id=f"{slice_name}-{idx:05d}",
+                    example_id=f"{slice_name}-{added:05d}",
                     source_doc_id=doc_id,
                     slice_name=slice_name,  # type: ignore[arg-type]
                     language=lang,
                     query=str(row["question"]).strip(),
-                    chunks=chunks,
-                    reference_answer=ref,
-                    expected_citations=[gold_idx],
+                    chunks=[{"source_name": _neutral_source_name(doc_id), "content_raw": gold_ctx, "page_number": 1}],
+                    reference_answer=f"{answer_text} {cite}.",
+                    expected_citations=[1],
                     is_unanswerable=False,
-                    thinking=(idx % 8 == 0),  # ~12.5% /think replay per spec
+                    thinking=False,
                 )
             )
+            added += 1
 
-    _add_answerable(vi_ans, n_vi, "vi_qa", "vi", vi_pool, "vi")
-    _add_answerable(en_ans, n_en, "en_qa", "en", en_pool, "en")
+    _add_answerable(vi_ans, n_vi, "vi_qa", "vi", "vi")
+    _add_answerable(en_ans, n_en, "en_qa", "en", "en")
 
-    # Cross-lingual slice: keep query in target language while mixing distractor/context language
-    # (deterministic pairing from open QA rows when parallel translation isn't present)
-    n_cross_vi = n_cross // 2
-    _add_answerable(vi_ans[n_vi : n_vi + n_cross_vi], n_cross_vi, "cross_lingual", "vi", en_pool, "xvi")
-    _add_answerable(en_ans[n_en : n_en + (n_cross - n_cross_vi)], n_cross - n_cross_vi, "cross_lingual", "en", vi_pool, "xen")
+    if cross_lingual_examples and n_cross > 0:
+        examples.extend(cross_lingual_examples[:n_cross])
 
-    # Abstention slice (both VI and EN unanswerable questions)
     abst_vi = vi_unans[: int(n_abst * 0.7)]
     abst_en = en_unans[: n_abst - len(abst_vi)]
     for idx, row in enumerate(abst_vi):
-        doc_id = f"vi-unans-{row.get('title', idx)}"
-        chunks = [{"source_name": f"{doc_id}.txt", "content_raw": str(row["context"])[:950], "page_number": 1}]
-        chunks.extend(_sample_distractors(vi_pool, str(row.get("title", "")), 1, rng))
+        raw_title = str(row.get("title") or f"doc_{idx}").strip()
+        doc_id = f"vi:{raw_title}"
         examples.append(
             RagExample(
                 example_id=f"abst-vi-{idx:05d}",
@@ -235,7 +394,7 @@ def _assemble_from_qa_rows(
                 slice_name="abstention",
                 language="vi",
                 query=str(row["question"]).strip(),
-                chunks=chunks,
+                chunks=[{"source_name": _neutral_source_name(doc_id), "content_raw": str(row["context"])[:950], "page_number": 1}],
                 reference_answer=tpl["abstention_phrase"]["vi"],
                 expected_citations=[],
                 is_unanswerable=True,
@@ -243,9 +402,8 @@ def _assemble_from_qa_rows(
             )
         )
     for idx, row in enumerate(abst_en):
-        doc_id = f"en-unans-{row.get('title', idx)}"
-        chunks = [{"source_name": f"{doc_id}.txt", "content_raw": str(row["context"])[:950], "page_number": 1}]
-        chunks.extend(_sample_distractors(en_pool, str(row.get("title", "")), 1, rng))
+        raw_title = str(row.get("title") or f"doc_{idx}").strip()
+        doc_id = f"en:{raw_title}"
         examples.append(
             RagExample(
                 example_id=f"abst-en-{idx:05d}",
@@ -253,7 +411,7 @@ def _assemble_from_qa_rows(
                 slice_name="abstention",
                 language="en",
                 query=str(row["question"]).strip(),
-                chunks=chunks,
+                chunks=[{"source_name": _neutral_source_name(doc_id), "content_raw": str(row["context"])[:950], "page_number": 1}],
                 reference_answer=tpl["abstention_phrase"]["en"],
                 expected_citations=[],
                 is_unanswerable=True,
@@ -271,13 +429,34 @@ def fetch_and_assemble_free_dataset(
     vi_dataset: str = "taidng/UIT-ViQuAD2.0",
     en_dataset: str = "rajpurkar/squad_v2",
 ) -> dict[str, Any]:
-    """Download open HF QA datasets (100% free) and build the versioned SFT snapshot."""
-    from datasets import load_dataset  # Lazy import so CPU unit tests avoid network/import overhead
+    """Download open HF QA datasets (100% free) and build the zero-leakage SFT snapshot."""
+    from datasets import load_dataset
 
-    vi_ds = load_dataset(vi_dataset, split="train")
-    en_ds = load_dataset(en_dataset, split="train")
-    vi_rows = list(vi_ds.select(range(min(len(vi_ds), target_size * 3))))
-    en_rows = list(en_ds.select(range(min(len(en_ds), target_size * 3))))
+    vi_ds = load_dataset(vi_dataset, split="train").shuffle(seed=seed)
+    en_ds = load_dataset(en_dataset, split="train").shuffle(seed=seed)
+    vi_rows = list(vi_ds.select(range(min(len(vi_ds), target_size * 4))))
+    en_rows = list(en_ds.select(range(min(len(en_ds), target_size * 4))))
 
-    examples = _assemble_from_qa_rows(vi_rows, en_rows, target_size=target_size, seed=seed)
-    return build_sft_dataset(examples, output_dir=output_dir, seed=seed)
+    cross_examples: list[RagExample] = []
+    try:
+        xq_vi = load_dataset("google/xquad", "xquad.vi", split="validation")
+        xq_en = load_dataset("google/xquad", "xquad.en", split="validation")
+        cross_examples = _assemble_cross_lingual_from_parallel(
+            list(xq_vi), list(xq_en), limit=int(target_size * 0.15)
+        )
+    except Exception:
+        cross_examples = []
+
+    examples = _assemble_from_qa_rows(
+        vi_rows,
+        en_rows,
+        target_size=target_size,
+        seed=seed,
+        cross_lingual_examples=cross_examples or None,
+    )
+    return build_sft_dataset(
+        examples,
+        output_dir=output_dir,
+        seed=seed,
+        add_in_split_distractors=True,
+    )

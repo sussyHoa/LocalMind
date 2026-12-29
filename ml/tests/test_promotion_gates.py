@@ -66,3 +66,14 @@ def test_mlflow_logger_writes_sqlite_run(tmp_path: Path):
         summary=_summary(0.92, 0.88, 0.98, 0.71, 0.68),
     )
     assert len(run_id) > 10
+
+
+def test_promotion_gate_fails_closed_on_nan_and_zero_baseline_size_or_tps():
+    base = _summary(0.65, 0.72, 0.94, 0.62, 0.68, size=0.0, tps=0.0)
+    cand = _summary(0.92, 0.88, float("nan"), 0.71, 0.68, size=1100.0, tps=45.0)
+    report = check_promotion_gates(cand, base)
+    assert report.passed is False
+    assert any("language_compliance" in f for f in report.failures)
+    assert any("artifact_size_mb" in f for f in report.failures)
+    assert any("eval_decode_tps" in f for f in report.failures)
+

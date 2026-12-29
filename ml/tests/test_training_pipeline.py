@@ -95,3 +95,50 @@ def test_run_qlora_training_dry_run_validates_without_gpu(tmp_path: Path):
     assert result["dry_run"] is True
     assert result["train_kept"] == 1
     assert result["train_dropped"] == 0
+
+
+def test_count_chat_tokens_handles_transformers_v5_batch_encoding():
+    from localmind_ml.training.train_qlora import count_chat_tokens
+
+    class _MockTokenizerV5:
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **kwargs):
+            return {"input_ids": [1, 2, 3, 4, 5, 6, 7], "attention_mask": [1] * 7}
+
+    class _MockTokenizerList:
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, **kwargs):
+            return [1, 2, 3, 4]
+
+    item = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}]}
+    assert count_chat_tokens(_MockTokenizerV5(), item) == 7
+    assert count_chat_tokens(_MockTokenizerList(), item) == 4
+
+
+def test_build_sft_kwargs_uses_transformers_v5_api():
+    from localmind_ml.training.train_qlora import build_sft_kwargs
+
+    cfg = load_train_config(CONFIG_PATH)
+    kwargs = build_sft_kwargs(cfg, Path("out"))
+    assert "warmup_ratio" not in kwargs
+    assert kwargs["warmup_steps"] == cfg.warmup_ratio
+    assert kwargs["eval_strategy"] == "epoch"
+    assert kwargs["gradient_checkpointing_kwargs"] == {"use_reentrant": False}
+    assert kwargs["assistant_only_loss"] is True
+
+
+def test_format_sft_example_rejects_clipped_citation():
+    import pytest
+
+    ex = RagExample(
+        example_id="ex-clip",
+        source_doc_id="doc-1",
+        slice_name="vi_qa",
+        language="vi",
+        query="Hỏi?",
+        chunks=[{"source_name": f"d{i}.txt", "content_raw": "A" * 900, "page_number": 1} for i in range(6)],
+        reference_answer="Đáp án [Nguồn #6].",
+        expected_citations=[6],
+        is_unanswerable=False,
+    )
+    with pytest.raises(ValueError, match="citation"):
+        format_sft_example(ex, shared_dir=SHARED_DIR)
+

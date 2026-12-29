@@ -54,3 +54,14 @@ def test_chunk_document_matches_golden_fixtures():
         )
         assert len(chunks) == case["expected_chunk_count"]
         assert case["must_contain"] in chunks[0].content_raw
+
+
+def test_chunk_document_normalizes_nfd_input_to_nfc_before_sizing():
+    nfc_text = ("Tiếng Việt có dấu rất dài. " * 35).strip()
+    nfd_text = unicodedata.normalize("NFD", nfc_text)
+    chunks_nfc = chunk_document(nfc_text, "a.pdf", "d1", shared_dir=SHARED_DIR)
+    chunks_nfd = chunk_document(nfd_text, "a.pdf", "d1", shared_dir=SHARED_DIR)
+    assert len(chunks_nfc) == len(chunks_nfd)
+    assert chunks_nfc[0].content_raw == chunks_nfd[0].content_raw
+    assert unicodedata.is_normalized("NFC", chunks_nfd[0].content_raw)
+

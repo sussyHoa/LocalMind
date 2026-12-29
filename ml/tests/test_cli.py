@@ -65,3 +65,19 @@ def test_cli_check_gate_exit_codes(tmp_path: Path):
     )
     assert fail_proc.returncode == 1
     assert "en_qa" in fail_proc.stdout
+
+
+def test_build_llama_cli_command_uses_single_turn_and_prompt_file(tmp_path: Path):
+    from localmind_ml.cli import build_llama_cli_command
+
+    cmd = build_llama_cli_command(
+        llama_cli=tmp_path / "llama-cli.exe",
+        gguf=tmp_path / "model.gguf",
+        prompt_file=tmp_path / "prompt.txt",
+        n_predict=128,
+        n_ctx=2048,
+    )
+    assert "--single-turn" in cmd
+    assert "-f" in cmd
+    assert "-p" not in cmd
+

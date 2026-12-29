@@ -57,3 +57,29 @@ def test_evaluate_predictions_aggregates_overall_and_slices():
     assert summary.overall["abstention_accuracy"] == 1.0
     assert summary.overall["language_compliance"] == 1.0
     assert set(summary.by_slice.keys()) == {"vi_qa", "en_qa", "abstention"}
+
+
+def test_citation_validator_handles_nfd_and_rejects_mixed_bad_tags():
+    import unicodedata
+
+    nfd_vi = unicodedata.normalize("NFD", "Thời hạn 24 tháng [Nguồn #1].")
+    assert score_citation_validity(nfd_vi, num_chunks=2, lang="vi") is True
+    assert score_citation_validity("Đáp án [Nguồn #1] [Source #9].", num_chunks=2, lang="vi") is False
+    assert score_citation_validity("Đáp án [Nguồn #1] [Source #1].", num_chunks=2, lang="vi") is False
+
+
+def test_language_compliance_rejects_single_cjk_word_and_wrong_lang():
+    long_vi = " ".join(["Hợp đồng bảo hành có hiệu lực"] * 12) + " 因为 rất dài."
+    assert score_language_compliance(long_vi, "vi") is False
+    assert score_language_compliance("This entire response is strictly in English with no Vietnamese text at all.", "vi") is False
+    assert score_language_compliance("<think>unclosed reasoning", "vi") is False
+
+
+def test_always_abstaining_model_gets_penalized_on_answerable_rows():
+    records = [
+        EvalRecord("1", "vi_qa", "vi", 2, False, "24 tháng [Nguồn #1].", "Tài liệu không chứa đủ thông tin để trả lời câu hỏi này."),
+        EvalRecord("2", "abstention", "vi", 2, True, "Tài liệu không chứa đủ thông tin để trả lời câu hỏi này.", "Tài liệu không chứa đủ thông tin để trả lời câu hỏi này."),
+    ]
+    summary = evaluate_predictions(records, artifact_size_mb=1100.0, eval_decode_tps=48.0)
+    assert summary.overall["abstention_accuracy"] == 0.5
+

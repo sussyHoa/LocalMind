@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Literal
@@ -10,9 +11,19 @@ from typing import Literal
 from localmind_ml.text_processing import normalize_vietnamese
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*$", flags=re.DOTALL | re.IGNORECASE)
 _VI_CITATION_RE = re.compile(r"\[Nguồn\s*#\s*(\d+)\]")
 _EN_CITATION_RE = re.compile(r"\[Source\s*#\s*(\d+)\]")
-_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_CJK_IDEOGRAPH_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_CJK_PUNCT_RE = re.compile(r"[\u3000-\u303f\uff00-\uffef]")
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    flags=re.IGNORECASE,
+)
+_VI_COMMON_WORDS_RE = re.compile(
+    r"\b(?:la|cua|khong|trong|tai|lieu|nguon|co|duoc|nhung|cac|thang|nam|ngay|voi)\b",
+    flags=re.IGNORECASE,
+)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 _VI_ABSTENTION_MARKERS = (
@@ -57,24 +68,34 @@ class EvalSummary:
 
 
 def strip_thinking_blocks(text: str) -> str:
-    """Remove <think>...</think> spans so scorers judge only the visible response."""
-    return _THINK_BLOCK_RE.sub("", text).strip()
+    """Remove closed and unclosed <think>...</think> spans so scorers judge only visible output."""
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def score_citation_validity(response: str, num_chunks: int, lang: Literal["vi", "en"]) -> bool:
-    """Return True iff visible response has >=1 citation in expected format with all indices in 1..num_chunks."""
-    visible = strip_thinking_blocks(response)
-    pattern = _VI_CITATION_RE if lang == "vi" else _EN_CITATION_RE
-    matches = pattern.findall(visible)
-    if not matches or num_chunks <= 0:
+    """Return True iff visible response has >=1 expected-language citation, no wrong-lang tags, and all indices in 1..num_chunks."""
+    visible = unicodedata.normalize("NFC", strip_thinking_blocks(response))
+    vi_matches = _VI_CITATION_RE.findall(visible)
+    en_matches = _EN_CITATION_RE.findall(visible)
+    if num_chunks <= 0:
         return False
-    return all(1 <= int(raw_idx) <= num_chunks for raw_idx in matches)
+    if lang == "vi":
+        if en_matches or not vi_matches:
+            return False
+        return all(1 <= int(raw_idx) <= num_chunks for raw_idx in vi_matches)
+    if vi_matches or not en_matches:
+        return False
+    return all(1 <= int(raw_idx) <= num_chunks for raw_idx in en_matches)
 
 
 def score_faithfulness_f1(response: str, reference: str) -> float:
     """Normalized token-overlap F1 between visible response and reference answer."""
-    pred_clean = _VI_CITATION_RE.sub("", _EN_CITATION_RE.sub("", strip_thinking_blocks(response)))
-    ref_clean = _VI_CITATION_RE.sub("", _EN_CITATION_RE.sub("", strip_thinking_blocks(reference)))
+    vis_pred = unicodedata.normalize("NFC", strip_thinking_blocks(response))
+    vis_ref = unicodedata.normalize("NFC", strip_thinking_blocks(reference))
+    pred_clean = _VI_CITATION_RE.sub("", _EN_CITATION_RE.sub("", vis_pred))
+    ref_clean = _VI_CITATION_RE.sub("", _EN_CITATION_RE.sub("", vis_ref))
     pred_tokens = _WORD_RE.findall(normalize_vietnamese(pred_clean))
     ref_tokens = _WORD_RE.findall(normalize_vietnamese(ref_clean))
     if not pred_tokens and not ref_tokens:
@@ -105,16 +126,26 @@ def score_abstention(response: str, is_unanswerable: bool) -> bool:
 
 
 def score_language_compliance(response: str, target_lang: Literal["vi", "en"]) -> bool:
-    """Reject responses with >=1% CJK leakage or empty visible text."""
-    visible = strip_thinking_blocks(response)
-    if not visible:
+    """Reject empty text, any stray CJK ideograph, >=1% CJK punctuation, and clear wrong-language answers."""
+    visible = unicodedata.normalize("NFC", strip_thinking_blocks(response))
+    if not visible or target_lang not in ("vi", "en"):
         return False
-    total_chars = max(1, len(visible.replace(" ", "")))
-    cjk_count = len(_CJK_RE.findall(visible))
-    if cjk_count / total_chars >= 0.01:
+    # Reject any stray CJK ideograph regardless of response length
+    if _CJK_IDEOGRAPH_RE.search(visible):
         return False
-    if target_lang not in ("vi", "en"):
+    non_ws = re.sub(r"\s+", "", visible)
+    total_chars = max(1, len(non_ws))
+    if len(_CJK_PUNCT_RE.findall(visible)) / total_chars >= 0.01:
         return False
+    # Lightweight VI-vs-EN check on substantive responses
+    prose = _VI_CITATION_RE.sub("", _EN_CITATION_RE.sub("", visible)).strip()
+    if len(prose) >= 40:
+        has_vi_diacritics = bool(_VI_DIACRITIC_RE.search(prose))
+        vi_words = len(_VI_COMMON_WORDS_RE.findall(normalize_vietnamese(prose)))
+        if target_lang == "vi" and not has_vi_diacritics and vi_words < 2:
+            return False
+        if target_lang == "en" and has_vi_diacritics:
+            return False
     return True
 
 
@@ -122,7 +153,6 @@ def _score_bucket(records: list[EvalRecord]) -> dict[str, float]:
     if not records:
         return {}
     answerable = [r for r in records if not r.is_unanswerable]
-    unanswerable = [r for r in records if r.is_unanswerable]
     metrics: dict[str, float] = {
         "answer_faithfulness_f1": sum(
             score_faithfulness_f1(r.predicted_answer, r.reference_answer) for r in records
@@ -133,16 +163,22 @@ def _score_bucket(records: list[EvalRecord]) -> dict[str, float]:
             for r in records
         )
         / len(records),
+        # Score abstention across ALL rows so always-abstaining models are penalized
+        "abstention_accuracy": sum(
+            1.0 if score_abstention(r.predicted_answer, r.is_unanswerable) else 0.0
+            for r in records
+        )
+        / len(records),
     }
     if answerable:
         metrics["citation_format_valid"] = sum(
             1.0 if score_citation_validity(r.predicted_answer, r.num_chunks, r.target_lang) else 0.0
             for r in answerable
         ) / len(answerable)
-    if unanswerable:
-        metrics["abstention_accuracy"] = sum(
-            1.0 if score_abstention(r.predicted_answer, True) else 0.0 for r in unanswerable
-        ) / len(unanswerable)
+        metrics["false_abstention_rate"] = sum(
+            1.0 if not score_abstention(r.predicted_answer, False) else 0.0
+            for r in answerable
+        ) / len(answerable)
     return metrics
 
 
