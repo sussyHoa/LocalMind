@@ -45,6 +45,14 @@ def count_chat_tokens(tokenizer: Any, item: dict[str, Any]) -> int:
     return len(ids)
 
 
+def to_prompt_completion(item: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
+    """Split {messages: [..., assistant]} into TRL prompt/completion format for exact loss masking."""
+    messages = item["messages"]
+    if len(messages) < 2 or messages[-1].get("role") != "assistant":
+        raise ValueError("SFT example must end with an assistant message")
+    return {"prompt": messages[:-1], "completion": [messages[-1]]}
+
+
 def build_sft_kwargs(config: QloraTrainConfig, output_dir: Path) -> dict[str, Any]:
     """Build Transformers v5 / TRL SFTConfig kwargs (warmup_steps accepts float ratio)."""
     return {
@@ -63,7 +71,7 @@ def build_sft_kwargs(config: QloraTrainConfig, output_dir: Path) -> dict[str, An
         "logging_steps": config.logging_steps,
         "save_strategy": config.save_strategy,
         "seed": config.seed,
-        "assistant_only_loss": True,
+        "completion_only_loss": True,
         "report_to": "none",
     }
 
@@ -172,8 +180,8 @@ def run_qlora_training(config: QloraTrainConfig, dry_run: bool = False) -> dict[
         task_type="CAUSAL_LM",
     )
 
-    train_ds = Dataset.from_list([{"messages": x["messages"]} for x in train_kept])
-    val_ds = Dataset.from_list([{"messages": x["messages"]} for x in val_kept])
+    train_ds = Dataset.from_list([to_prompt_completion(x) for x in train_kept])
+    val_ds = Dataset.from_list([to_prompt_completion(x) for x in val_kept])
 
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

@@ -114,7 +114,7 @@ def test_count_chat_tokens_handles_transformers_v5_batch_encoding():
 
 
 def test_build_sft_kwargs_uses_transformers_v5_api():
-    from localmind_ml.training.train_qlora import build_sft_kwargs
+    from localmind_ml.training.train_qlora import build_sft_kwargs, to_prompt_completion
 
     cfg = load_train_config(CONFIG_PATH)
     kwargs = build_sft_kwargs(cfg, Path("out"))
@@ -122,7 +122,19 @@ def test_build_sft_kwargs_uses_transformers_v5_api():
     assert kwargs["warmup_steps"] == cfg.warmup_ratio
     assert kwargs["eval_strategy"] == "epoch"
     assert kwargs["gradient_checkpointing_kwargs"] == {"use_reentrant": False}
-    assert kwargs["assistant_only_loss"] is True
+    assert kwargs["completion_only_loss"] is True
+
+    row = to_prompt_completion(
+        {
+            "messages": [
+                {"role": "system", "content": "S"},
+                {"role": "user", "content": "U"},
+                {"role": "assistant", "content": "A [Nguồn #1]."},
+            ]
+        }
+    )
+    assert [m["role"] for m in row["prompt"]] == ["system", "user"]
+    assert row["completion"] == [{"role": "assistant", "content": "A [Nguồn #1]."}]
 
 
 def test_format_sft_example_rejects_clipped_citation():
