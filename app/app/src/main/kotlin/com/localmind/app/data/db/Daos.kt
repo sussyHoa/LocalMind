@@ -44,6 +44,16 @@ interface ChunkDao {
         """
     )
     suspend fun searchFts(ftsQuery: String, limit: Int = 15): List<ChunkEntity>
+
+    @Query(
+        """
+        SELECT chunks.* FROM chunks
+        INNER JOIN documents ON chunks.documentId = documents.documentId
+        ORDER BY documents.updatedAtMs DESC, chunks.chunkIndex ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentChunks(limit: Int = 8): List<ChunkEntity>
 }
 
 @Dao

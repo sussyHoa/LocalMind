@@ -23,6 +23,7 @@ class ChatViewModel(
     private val promptBuilder: PromptBuilder,
     private val scope: CoroutineScope,
     private val retrieveChunks: suspend (query: String, ragScope: RagScope) -> List<DocumentChunk> = { _, _ -> emptyList() },
+    private val hasDocuments: suspend () -> Boolean = { true },
     private val ramProvider: () -> Double = { 0.0 },
     private val streamingBatchMs: Long = 40L
 ) {
@@ -101,9 +102,10 @@ class ChatViewModel(
         val assistantId = UUID.randomUUID().toString()
         val placeholder = ChatMessageUi(id = assistantId, isUser = false, visibleText = "")
 
-        val history = current.messages.takeLast(8).map {
-            ChatPromptMessage(if (it.isUser) "user" else "assistant", it.visibleText)
-        }
+        val history = current.messages
+            .filter { it.visibleText.isNotBlank() }
+            .takeLast(8)
+            .map { ChatPromptMessage(if (it.isUser) "user" else "assistant", it.visibleText) }
 
         _uiState.update {
             it.copy(
@@ -129,13 +131,18 @@ class ChatViewModel(
                 return@launch
             }
 
+            val anyDocs = if (current.ragEnabled && chunks.isEmpty()) {
+                runCatching { hasDocuments() }.getOrDefault(false)
+            } else true
+
             val promptMsgs = promptBuilder.buildRagMessages(
                 query = query,
                 chunks = chunks,
                 language = current.language,
                 thinking = current.thinkingEnabled,
                 maxContextChars = maxContextCharsProvider(),
-                historyTurns = history
+                historyTurns = history,
+                ragRequestedButEmpty = current.ragEnabled && chunks.isEmpty() && !anyDocs
             )
             val formatted = promptBuilder.formatQwen3ChatPrompt(promptMsgs, thinking = current.thinkingEnabled)
             val buffer = StringBuilder()
@@ -146,6 +153,12 @@ class ChatViewModel(
                 cancelled: Boolean = false
             ) {
                 val parsed = ThinkingCitationParser.parse(buffer.toString(), chunks.size)
+                val effectiveVisible = if (!current.thinkingEnabled && parsed.visibleText.isBlank() && !parsed.thinkingText.isNullOrBlank()) {
+                    parsed.thinkingText
+                } else {
+                    parsed.visibleText
+                }
+                val effectiveThinking = if (current.thinkingEnabled) parsed.thinkingText else null
                 val citations = parsed.validCitationIndices.mapNotNull { idx ->
                     chunks.getOrNull(idx - 1)?.let { ch ->
                         ChatCitation(
@@ -162,8 +175,8 @@ class ChatViewModel(
                     val updatedMsgs = st.messages.map { m ->
                         if (m.id == assistantId) {
                             m.copy(
-                                visibleText = parsed.visibleText,
-                                thinkingText = parsed.thinkingText,
+                                visibleText = effectiveVisible,
+                                thinkingText = effectiveThinking,
                                 citations = citations,
                                 generationTps = finalMetrics?.first ?: m.generationTps,
                                 ttftMs = finalMetrics?.second ?: m.ttftMs,

@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/LocalMind-v1.0.2-arm64.apk">
-    <img src="https://img.shields.io/badge/Tải_APK_Android-v1.0.2_(12.6_MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Tải LocalMind Android APK"/>
+  <a href="https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/LocalMind-v1.0.3-arm64.apk">
+    <img src="https://img.shields.io/badge/Tải_APK_Android-v1.0.3_(12.6_MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Tải LocalMind Android APK"/>
   </a>
   <img src="https://img.shields.io/badge/Android-8.0+_(arm64--v8a)-10B981?style=for-the-badge" alt="Android 8.0+ arm64-v8a"/>
   <img src="https://img.shields.io/badge/Offline-100%25_Private-111827?style=for-the-badge" alt="100% Offline"/>
@@ -17,7 +17,7 @@
 
 ## Cài đặt siêu nhanh (3 bước)
 
-1. **Tải và cài App (`12.64 MB`):** Vào trang [**Releases → v1.0.0**](https://github.com/sussyHoa/LocalMind/releases/latest), bấm tải **`LocalMind-v1.0.2-arm64.apk`** và cài lên điện thoại Android 64-bit (`arm64-v8a`).
+1. **Tải và cài App (`12.64 MB`):** Vào trang [**Releases → v1.0.0**](https://github.com/sussyHoa/LocalMind/releases/latest), bấm tải **`LocalMind-v1.0.3-arm64.apk`** và cài lên điện thoại Android 64-bit (`arm64-v8a`).
 2. **Tải gói AI ngay trong App (1 chạm):** Mở **LocalMind** → tab **Model** → bấm **Tải xuống** gói khuyên dùng **`LocalMind-0.6B`** (**`378 MB`**). Tổng cả app + AI chỉ **~391 MB**.
    - App có thanh tiến trình `%`, tốc độ `MB/s`, nút **Hủy tải**, tự nối lại khi rớt mạng và **tự kiểm tra SHA-256** trước khi kích hoạt.
 3. **Bật Chế độ máy bay & dùng offline 100%:** Chuyển sang tab **Kho tri thức** để tạo ghi chú hoặc nhập PDF/MD/TXT, rồi hỏi đáp ở tab **Trò chuyện** với nút **Dừng**, chế độ Tiếng Việt/English và trích dẫn nguồn bấm được.

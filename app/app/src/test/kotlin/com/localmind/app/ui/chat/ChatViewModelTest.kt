@@ -38,6 +38,7 @@ class ChatViewModelTest {
             },
             streamingBatchMs = 0L
         )
+        vm.toggleThinking()
         vm.sendMessage("Thời hạn bảo hành?")
         advanceUntilIdle()
 
@@ -78,5 +79,28 @@ class ChatViewModelTest {
         assertFalse(vm.uiState.value.isGenerating)
         assertTrue(aiMsg.wasCancelled)
         assertTrue(aiMsg.visibleText.contains("chữ1"))
+    }
+
+    @Test
+    fun thinkingOffHidesThinkBlockAndFlagsEmptyKnowledgeBase() = runTest {
+        val engine = FakeLlmEngine(
+            tokens = listOf("<think>Phân tích</think>", "Chưa có tài liệu.")
+        )
+        engine.loadModel("localmind-v2.gguf", 4096, 4)
+        val vm = ChatViewModel(
+            engine = engine,
+            promptBuilder = buildPromptBuilder(),
+            scope = this,
+            retrieveChunks = { _, _ -> emptyList() },
+            hasDocuments = { false },
+            streamingBatchMs = 0L
+        )
+        vm.sendMessage("tóm tắt tài liệu")
+        advanceUntilIdle()
+
+        val aiMsg = vm.uiState.value.messages.last()
+        assertEquals(null, aiMsg.thinkingText)
+        assertEquals("Chưa có tài liệu.", aiMsg.visibleText)
+        assertTrue(engine.lastPrompt.contains("TRỐNG"))
     }
 }

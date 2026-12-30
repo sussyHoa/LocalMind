@@ -50,6 +50,9 @@ class FakeLlmEngine(
     @Volatile
     override var activeModelPath: String? = null
         private set
+    @Volatile
+    var lastPrompt: String = ""
+        private set
     private val cancelRequested = AtomicBoolean(false)
 
     override fun loadModel(modelPath: String, nCtx: Int, nThreads: Int): Boolean {
@@ -63,6 +66,7 @@ class FakeLlmEngine(
         maxTokens: Int,
         temperature: Float
     ): Flow<GenerationEvent> = flow {
+        lastPrompt = prompt
         if (!isLoaded) {
             emit(GenerationEvent.Error("Model chưa được nạp."))
             return@flow

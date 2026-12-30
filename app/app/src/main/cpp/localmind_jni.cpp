@@ -257,12 +257,19 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
 
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler* sampler = llama_sampler_chain_init(sparams);
+    llama_sampler_chain_add(
+        sampler,
+        llama_sampler_init_penalties(llama_vocab_n_tokens(state->vocab), 64, 1.12f, 0.0f, 0.0f)
+    );
     if (temperature <= 0.01f) {
         llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
     } else {
         llama_sampler_chain_add(sampler, llama_sampler_init_temp(temperature));
         llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9f, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_dist(42));
+        const uint32_t seed = static_cast<uint32_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count()
+        );
+        llama_sampler_chain_add(sampler, llama_sampler_init_dist(seed));
     }
 
     int cur_pos = n_prompt;

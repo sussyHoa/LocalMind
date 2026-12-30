@@ -49,16 +49,22 @@ class PromptBuilder(private val templates: PromptTemplates) {
         language: String = "vi",
         thinking: Boolean = false,
         maxContextChars: Int = 4400,
-        historyTurns: List<ChatPromptMessage> = emptyList()
+        historyTurns: List<ChatPromptMessage> = emptyList(),
+        ragRequestedButEmpty: Boolean = false
     ): List<ChatPromptMessage> {
         val langKey = resolveTemplateLang(language, query)
         val thinkControl = if (thinking) templates.thinkOn else templates.thinkOff
 
         if (chunks.isEmpty()) {
-            val generalSystem = if (langKey == "en") {
-                "You are LocalMind, a helpful, concise private offline AI assistant. Respond clearly in English."
-            } else {
-                "Bạn là LocalMind, trợ lý AI cá nhân thông minh chạy hoàn toàn offline. Hãy trả lời rõ ràng, tự nhiên bằng tiếng Việt, không dùng chữ Trung Quốc."
+            val generalSystem = when {
+                ragRequestedButEmpty && langKey == "en" ->
+                    "You are LocalMind, a private offline AI assistant. IMPORTANT: The user's Knowledge Base is currently EMPTY (no documents or notes have been added yet). If they ask about a document or ask to summarize one, clearly state there are no documents in the Knowledge Base and invite them to add a note or import a PDF in the Knowledge Base tab. NEVER invent or fabricate document contents."
+                ragRequestedButEmpty ->
+                    "Bạn là LocalMind, trợ lý AI chạy offline. Lưu ý: Kho tri thức của người dùng hiện đang TRỐNG (chưa có tài liệu nào). Nếu người dùng hỏi về tài liệu hoặc yêu cầu tóm tắt tài liệu, hãy nói rõ chưa có tài liệu nào trong Kho tri thức và nhắc họ vào tab Kho tri thức để thêm ghi chú hoặc nhập PDF — tuyệt đối KHÔNG bịa nội dung tài liệu."
+                langKey == "en" ->
+                    "You are LocalMind, a helpful, concise private offline AI assistant. Respond clearly in English."
+                else ->
+                    "Bạn là LocalMind, trợ lý AI cá nhân thông minh chạy hoàn toàn offline. Hãy trả lời rõ ràng, tự nhiên bằng tiếng Việt, không dùng chữ Trung Quốc."
             }
             val out = mutableListOf(ChatPromptMessage("system", generalSystem))
             if (historyTurns.isNotEmpty()) out.addAll(historyTurns.takeLast(8))

@@ -100,16 +100,37 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
             scope = appScope,
             ramProvider = { ProcessMemoryReader.readProcessRssMb() },
             retrieveChunks = { query, ragScope ->
-                val ftsQuery = FtsQuerySanitizer.sanitize(query)
                 val docsById = database.documentDao().getAll().associateBy { it.documentId }
-                val ftsHits = if (ftsQuery.isNotEmpty()) {
-                    database.chunkDao().searchFts(ftsQuery, limit = 30).map { e ->
-                        DocumentChunk(
-                            e.chunkId, e.documentId, e.sourceName, e.chunkIndex,
-                            e.contentRaw, e.contentNormalized, e.pageNumber, e.headingPath
-                        )
-                    }
+                fun toDomainChunk(e: ChunkEntity) = DocumentChunk(
+                    e.chunkId, e.documentId, e.sourceName, e.chunkIndex,
+                    e.contentRaw, e.contentNormalized, e.pageNumber, e.headingPath
+                )
+
+                // Stage 1: Strict FTS AND match
+                val strictQuery = FtsQuerySanitizer.sanitize(query)
+                var ftsHits = if (strictQuery.isNotEmpty()) {
+                    runCatching { database.chunkDao().searchFts(strictQuery, limit = 30) }
+                        .getOrDefault(emptyList())
+                        .map(::toDomainChunk)
                 } else emptyList()
+
+                // Stage 2: Broad accent-stripped OR match ignoring conversational meta words
+                if (ftsHits.isEmpty()) {
+                    val broadQuery = FtsQuerySanitizer.sanitizeOrQuery(query)
+                    if (broadQuery.isNotEmpty()) {
+                        ftsHits = runCatching { database.chunkDao().searchFts(broadQuery, limit = 30) }
+                            .getOrDefault(emptyList())
+                            .map(::toDomainChunk)
+                    }
+                }
+
+                // Stage 3: Fallback to most recently updated document chunks for meta queries (e.g., "tóm tắt tài liệu")
+                if (ftsHits.isEmpty() && docsById.isNotEmpty()) {
+                    ftsHits = runCatching { database.chunkDao().getRecentChunks(limit = 8) }
+                        .getOrDefault(emptyList())
+                        .map(::toDomainChunk)
+                }
+
                 val scopedCandidates = ftsHits.map { ch ->
                     IndexedChunk(
                         chunk = ch,
@@ -127,7 +148,8 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                     scope = ragScope,
                     maxContextChars = (activeCtx * 1.4).toInt()
                 )
-            }
+            },
+            hasDocuments = { database.documentDao().getAll().isNotEmpty() }
         )
 
         knowledgeViewModel = KnowledgeViewModel(

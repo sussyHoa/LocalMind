@@ -31,7 +31,7 @@ enum class DeviceTier(
         peakRssBudgetMb = 2200,
         enableHybridEmbedding = true,
         keepEmbedderResident = false,
-        maxThreads = 6
+        maxThreads = 4
     ),
     FLAGSHIP_12GB_PLUS(
         tierNumber = 3,
@@ -42,7 +42,7 @@ enum class DeviceTier(
         peakRssBudgetMb = 4500,
         enableHybridEmbedding = true,
         keepEmbedderResident = true,
-        maxThreads = 8
+        maxThreads = 4
     )
 }
 

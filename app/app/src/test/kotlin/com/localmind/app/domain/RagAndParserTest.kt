@@ -21,6 +21,16 @@ class RagAndParserTest {
     }
 
     @Test
+    fun ftsOrSanitizerStripsMetaStopwordsForFallback() {
+        assertEquals("", FtsQuerySanitizer.sanitizeOrQuery("tóm tắt ý chính trong tài liệu"))
+        assertEquals("", FtsQuerySanitizer.sanitizeOrQuery("tài liệu vừa tóm tắt tên gì vậy"))
+        assertEquals(
+            "\"dieu\" OR \"khoan\" OR \"bao\" OR \"hanh\" OR \"24\" OR \"thang\"",
+            FtsQuerySanitizer.sanitizeOrQuery("tóm tắt điều khoản bảo hành 24 tháng")
+        )
+    }
+
+    @Test
     fun markdownParserPreservesHeadingBreadcrumbs() {
         val md = """
             # Hợp đồng 2026
