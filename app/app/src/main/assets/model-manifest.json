@@ -1,25 +1,52 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-30T16:30:00Z",
+  "updated_at": "2026-12-30T17:00:00Z",
   "models": [
     {
-      "model_id": "localmind-qwen3-0.6b-rag-v1-q4km",
-      "display_name": "LocalMind Gọn nhẹ ★",
+      "model_id": "qwen3-0.6b-q4km",
+      "display_name": "Qwen3-0.6B Gọn nhẹ ★",
       "role": "llm",
       "tier": 1,
       "quantization": "Q4_K_M",
-      "size_bytes": 396710656,
-      "sha256": "17c05c027a83d0c27e90ad069e4cb323404e5475305c28bba1c92994e9b89460",
+      "size_bytes": 396705472,
+      "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
       "min_ram_mb": 3584,
       "default_ctx": 2048,
       "prompt_template_version": "1.0",
-      "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/localmind-qwen3-0.6b-rag-v1-q4km.gguf",
-      "base_model_id": "Qwen/Qwen3-0.6B",
-      "notes": "Khuyên dùng · 378 MB · Chạy nhanh và mát trên hầu hết điện thoại (từ 4 GB RAM)."
+      "download_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+      "notes": "Khuyên dùng · 378 MB · Trả lời tự nhiên, chạy nhanh và mát trên mọi máy (từ 4 GB RAM)."
+    },
+    {
+      "model_id": "qwen3-1.7b-base-q4km",
+      "display_name": "Qwen3-1.7B Thông minh ★",
+      "role": "llm",
+      "tier": 2,
+      "quantization": "Q4_K_M",
+      "size_bytes": 1107414688,
+      "sha256": "30f819b405205f277210341110958b38038ac3bcae6391e802eabcd9406d26dd",
+      "min_ram_mb": 5632,
+      "default_ctx": 4096,
+      "prompt_template_version": "1.0",
+      "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/qwen3-1.7b-base-q4km.gguf",
+      "notes": "1.03 GB · Đọc hiểu PDF & tóm tắt tiếng Việt rất tốt, trích dẫn chuẩn. Hợp máy RAM 6 GB trở lên."
+    },
+    {
+      "model_id": "qwen3-4b-q4km",
+      "display_name": "Qwen3-4B Chuyên sâu (Flagship)",
+      "role": "llm",
+      "tier": 3,
+      "quantization": "Q4_K_M",
+      "size_bytes": 2497280256,
+      "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+      "min_ram_mb": 11264,
+      "default_ctx": 4096,
+      "prompt_template_version": "1.0",
+      "download_url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+      "notes": "2.33 GB · Mạnh nhất cho máy RAM 12–16 GB như OPPO Find X9 (có thể ấm máy khi hỏi liên tục)."
     },
     {
       "model_id": "localmind-qwen3-1.7b-rag-v2-q4km",
-      "display_name": "LocalMind Thông minh",
+      "display_name": "LocalMind-1.7B v2 (Thử nghiệm QLoRA)",
       "role": "llm",
       "tier": 2,
       "quantization": "Q4_K_M",
@@ -30,35 +57,7 @@
       "prompt_template_version": "1.0",
       "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/localmind-qwen3-1.7b-rag-v2-q4km.gguf",
       "base_model_id": "Qwen/Qwen3-1.7B",
-      "notes": "1.03 GB · Trả lời sâu và trích dẫn tài liệu chuẩn hơn. Hợp máy RAM 6 GB trở lên."
-    },
-    {
-      "model_id": "qwen3-0.6b-q4km",
-      "display_name": "Qwen3-0.6B (Bản gốc đối chiếu)",
-      "role": "llm",
-      "tier": 1,
-      "quantization": "Q4_K_M",
-      "size_bytes": 396705472,
-      "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
-      "min_ram_mb": 3584,
-      "default_ctx": 2048,
-      "prompt_template_version": "1.0",
-      "download_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-      "notes": "378 MB · Bản gốc chưa tinh chỉnh (dành cho kiểm thử nâng cao)."
-    },
-    {
-      "model_id": "qwen3-4b-q4km",
-      "display_name": "Qwen3 Chuyên sâu (Flagship)",
-      "role": "llm",
-      "tier": 3,
-      "quantization": "Q4_K_M",
-      "size_bytes": 2497280256,
-      "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
-      "min_ram_mb": 11264,
-      "default_ctx": 4096,
-      "prompt_template_version": "1.0",
-      "download_url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-      "notes": "2.33 GB · Mạnh nhất cho máy RAM 12–16 GB (có thể ấm máy hơn khi hỏi liên tục)."
+      "notes": "1.03 GB · Bản tự tinh chỉnh thử nghiệm (nghiêng về từ chối chặt khi thiếu dữ liệu)."
     }
   ]
 }

@@ -11,7 +11,7 @@ data class ParsedAssistantResponse(
 object ThinkingCitationParser {
     private val CLOSED_THINK_RE = Regex("<think>(.*?)</think>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val OPEN_THINK_RE = Regex("<think>(.*)$", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-    private val CITATION_RE = Regex("\\[(?:Nguồn|Source)\\s*#\\s*(\\d+)\\]")
+    private val CITATION_RE = Regex("\\[(?:Nguồn|Source)\\s*#\\s*(\\d+)(?:\\s*\\|[^\\]]*)?\\]")
 
     fun parse(rawOutput: String, numChunks: Int): ParsedAssistantResponse {
         val normalized = Normalizer.normalize(rawOutput, Normalizer.Form.NFC)

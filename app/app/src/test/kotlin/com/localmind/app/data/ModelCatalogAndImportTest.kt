@@ -27,24 +27,24 @@ class ModelCatalogAndImportTest {
     val tempDir = TemporaryFolder()
 
     @Test
-    fun catalogRecommendsSelfTrainedModelsAndAllEntriesHaveValidHttpsAndSha256() {
+    fun catalogRecommendsCleanQwen3ModelsAndAllEntriesHaveValidHttpsAndSha256() {
         val manifestFile = File("src/main/assets/model-manifest.json")
         val repo = ModelCatalogRepository.fromJsonString(manifestFile.readText(Charsets.UTF_8))
 
         val recEntry = repo.recommendedFor(DeviceTier.ENTRY_4GB)
-        assertEquals("localmind-qwen3-0.6b-rag-v1-q4km", recEntry?.modelId)
+        assertEquals("qwen3-0.6b-q4km", recEntry?.modelId)
         assertEquals(
-            "17c05c027a83d0c27e90ad069e4cb323404e5475305c28bba1c92994e9b89460",
+            "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             recEntry?.sha256
         )
 
         val recMain = repo.recommendedFor(DeviceTier.MAINSTREAM_8GB)
-        assertEquals("localmind-qwen3-1.7b-rag-v2-q4km", recMain?.modelId)
+        assertEquals("qwen3-1.7b-base-q4km", recMain?.modelId)
         assertEquals(
-            "200ca97d60c02518c7dd4887e542e3c27268a981d09ac49e23739e986e89fb46",
+            "30f819b405205f277210341110958b38038ac3bcae6391e802eabcd9406d26dd",
             recMain?.sha256
         )
-        assertEquals("localmind-qwen3-1.7b-rag-v2-q4km", repo.findBySha256(recMain!!.sha256)?.modelId)
+        assertEquals("qwen3-1.7b-base-q4km", repo.findBySha256(recMain!!.sha256)?.modelId)
         assertEquals("qwen3-4b-q4km", repo.recommendedFor(DeviceTier.FLAGSHIP_12GB_PLUS)?.modelId)
 
         assertEquals(4, repo.allModels().size)

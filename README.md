@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sussyHoa/LocalMind/releases/download/v1.1.0/LocalMind-v1.1.0-arm64.apk">
-    <img src="https://img.shields.io/badge/Tải_APK_Android-v1.1.0_(12.6_MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Tải LocalMind Android APK"/>
+  <a href="https://github.com/sussyHoa/LocalMind/releases/download/v1.1.1/LocalMind-v1.1.1-arm64.apk">
+    <img src="https://img.shields.io/badge/Tải_APK_Android-v1.1.1_(12.7_MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Tải LocalMind Android APK"/>
   </a>
   <img src="https://img.shields.io/badge/Android-8.0+_(arm64--v8a)-10B981?style=for-the-badge" alt="Android 8.0+ arm64-v8a"/>
   <img src="https://img.shields.io/badge/Offline-100%25_Private-111827?style=for-the-badge" alt="100% Offline"/>
@@ -17,8 +17,8 @@
 
 ## Cài đặt siêu nhanh (3 bước)
 
-1. **Tải và cài App (`12.6 MB`):** Vào trang [**Releases → v1.1.0**](https://github.com/sussyHoa/LocalMind/releases/latest), bấm tải **`LocalMind-v1.1.0-arm64.apk`** và cài lên điện thoại Android 64-bit (`arm64-v8a`).
-2. **Tải gói AI ngay ở màn hình chào (1 chạm):** Mở **LocalMind** → bấm **`Tải ngay gói gọn nhẹ (378 MB)`** (hoặc chọn gói **Thông minh 1.03 GB** trong tab **Trợ lý AI**). Tải xong app tự kiểm tra SHA-256 và **tự nhớ, tự nạp lại** mỗi lần mở app sau.
+1. **Tải và cài App (`12.7 MB`):** Vào trang [**Releases → v1.1.1**](https://github.com/sussyHoa/LocalMind/releases/latest), bấm tải **`LocalMind-v1.1.1-arm64.apk`** và cài lên điện thoại Android 64-bit (`arm64-v8a`).
+2. **Tải gói AI ngay ở màn hình chào (1 chạm):** Mở **LocalMind** → bấm **`Tải ngay gói gọn nhẹ (378 MB)`** (`Qwen3-0.6B`), hoặc chọn **`Qwen3-1.7B` (1.03 GB)** / **`Qwen3-4B` (2.33 GB)** trong tab **Trợ lý AI**. Tải xong app tự kiểm tra SHA-256 và **tự nhớ, tự nạp lại** mỗi lần mở app sau.
 3. **Bật Chế độ máy bay & dùng offline 100%:** Chuyển sang tab **Kho tri thức** để tạo ghi chú hoặc nhập PDF/MD/TXT, rồi hỏi đáp ở tab **Trò chuyện** với nút **Dừng**, chế độ Tiếng Việt/English và trích dẫn nguồn bấm được.
 
 ---

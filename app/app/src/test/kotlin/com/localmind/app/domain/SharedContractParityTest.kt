@@ -110,6 +110,12 @@ class SharedContractParityTest {
     }
 
     @Test
+    fun thinkingCitationParserSupportsExtendedMetaCitationFormat() {
+        val parsed = ThinkingCitationParser.parse("Giá thuê 8 triệu [Nguồn #1 | hop_dong.pdf | trang 1].", numChunks = 1)
+        assertEquals(listOf(1), parsed.validCitationIndices)
+    }
+
+    @Test
     fun promptBuilderUsesGeneralSystemPromptWhenNoChunksProvided() {
         val templates = PromptTemplates.fromJson(readSharedJson("prompt-templates.json"))
         val builder = PromptBuilder(templates)

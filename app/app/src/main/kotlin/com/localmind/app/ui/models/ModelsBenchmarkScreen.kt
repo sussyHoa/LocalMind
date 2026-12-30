@@ -54,7 +54,7 @@ import com.localmind.app.core.HardwareProfiler
 import com.localmind.app.data.ModelCatalogItem
 import java.util.Locale
 
-private const val BASE_COMPARISON_MODEL_ID = "qwen3-0.6b-q4km"
+private const val BASE_COMPARISON_MODEL_ID = "localmind-qwen3-1.7b-rag-v2-q4km"
 
 internal fun formatDownloadProgress(
     progressPct: Int,
