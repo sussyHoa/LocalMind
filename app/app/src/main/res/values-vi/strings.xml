@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">LocalMind</string>
+    <string name="nav_chat">Trò chuyện</string>
+    <string name="nav_knowledge">Kho tri thức</string>
+    <string name="nav_models">Model</string>
+    <string name="send">Gửi</string>
+    <string name="stop">Dừng</string>
+    <string name="chat_placeholder">Nhập câu hỏi offline...</string>
+    <string name="thinking_label">Suy luận</string>
+    <string name="new_note">Ghi chú mới</string>
+    <string name="import_document">Nhập tài liệu</string>
+    <string name="search_knowledge">Tìm trong ghi chú &amp; tài liệu...</string>
+    <string name="unsupported_32bit_title">Thiết bị chưa được hỗ trợ</string>
+    <string name="unsupported_32bit_body">LocalMind yêu cầu thiết bị Android 64-bit (arm64-v8a) để chạy mô hình AI cục bộ an toàn.</string>
+</resources>

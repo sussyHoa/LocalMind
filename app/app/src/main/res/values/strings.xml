@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">LocalMind</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_knowledge">Knowledge</string>
+    <string name="nav_models">Models</string>
+    <string name="send">Send</string>
+    <string name="stop">Stop</string>
+    <string name="chat_placeholder">Ask anything offline...</string>
+    <string name="thinking_label">Thinking</string>
+    <string name="new_note">New note</string>
+    <string name="import_document">Import file</string>
+    <string name="search_knowledge">Search notes &amp; documents...</string>
+    <string name="unsupported_32bit_title">Unsupported Device</string>
+    <string name="unsupported_32bit_body">LocalMind requires a 64-bit Android device (arm64-v8a) to run on-device AI models safely.</string>
+</resources>

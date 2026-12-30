@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-30T08:30:00Z",
+  "models": [
+    {
+      "model_id": "qwen3-0.6b-q4km",
+      "display_name": "Qwen3-0.6B (Phổ thông 4 GB)",
+      "role": "llm",
+      "tier": 1,
+      "quantization": "Q4_K_M",
+      "size_bytes": 462000000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "min_ram_mb": 3584,
+      "default_ctx": 2048,
+      "prompt_template_version": "1.0",
+      "download_url": "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf",
+      "notes": "Gói siêu nhẹ cho máy RAM 4 GB (FTS5-only RAG)."
+    },
+    {
+      "model_id": "localmind-qwen3-1.7b-rag-v2-q4km",
+      "display_name": "LocalMind-1.7B v2 (Tự huấn luyện ★)",
+      "role": "llm",
+      "tier": 2,
+      "quantization": "Q4_K_M",
+      "size_bytes": 1107414784,
+      "sha256": "200ca97d60c02518c7dd4887e542e3c27268a981d09ac49e23739e986e89fb46",
+      "min_ram_mb": 5632,
+      "default_ctx": 4096,
+      "prompt_template_version": "1.0",
+      "download_url": "local://usb-import",
+      "base_model_id": "Qwen/Qwen3-1.7B",
+      "notes": "Model tự huấn luyện trên RTX 4060 (Overall F1 68.1%, Citations 90.9%, Lang 99.5%). Import qua USB/SAF."
+    },
+    {
+      "model_id": "qwen3-1.7b-base-q4km",
+      "display_name": "Qwen3-1.7B Base (Đối chiếu / Rollback)",
+      "role": "llm",
+      "tier": 2,
+      "quantization": "Q4_K_M",
+      "size_bytes": 1107414784,
+      "sha256": "30f819b405205f277210341110958b38038ac3bcae6391e802eabcd9406d26dd",
+      "min_ram_mb": 5632,
+      "default_ctx": 4096,
+      "prompt_template_version": "1.0",
+      "download_url": "local://usb-import",
+      "base_model_id": "Qwen/Qwen3-1.7B",
+      "notes": "Bản gốc để so sánh hiệu năng hoặc quay lui."
+    },
+    {
+      "model_id": "qwen3-4b-q4km",
+      "display_name": "Qwen3-4B (Flagship 12–16 GB+)",
+      "role": "llm",
+      "tier": 3,
+      "quantization": "Q4_K_M",
+      "size_bytes": 2680000000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "min_ram_mb": 11264,
+      "default_ctx": 4096,
+      "prompt_template_version": "1.0",
+      "download_url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+      "notes": "Chất lượng suy luận tiếng Việt sâu nhất cho flagship như OPPO Find X9."
+    },
+    {
+      "model_id": "multilingual-e5-small-int8-onnx",
+      "display_name": "Multilingual E5 Small (Embedding RAG)",
+      "role": "embedder",
+      "tier": null,
+      "quantization": "INT8",
+      "size_bytes": 120000000,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+      "min_ram_mb": 5632,
+      "default_ctx": 512,
+      "prompt_template_version": "1.0",
+      "download_url": "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx",
+      "notes": "Tùy chọn cho tìm kiếm ngữ nghĩa song ngữ VI/EN (Tier 2 & 3)."
+    }
+  ]
+}
