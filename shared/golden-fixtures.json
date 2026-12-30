@@ -1,0 +1,58 @@
+{
+  "version": "1.0",
+  "normalization_cases": [
+    {
+      "input": "Đồng Nai — Điện thoại OPPO Find X9 Đẹp!",
+      "expected": "dong nai — dien thoai oppo find x9 dep!"
+    },
+    {
+      "input": "  Tìm   kiếm   tài liệu   tiếng   Việt   offline. ",
+      "expected": "tim kiem tai lieu tieng viet offline."
+    },
+    {
+      "input": "Đường đến trường đại học Bách Khoa",
+      "expected": "duong den truong dai hoc bach khoa"
+    }
+  ],
+  "chunking_cases": [
+    {
+      "source_name": "notes.md",
+      "document_id": "doc-golden-1",
+      "page_number": 1,
+      "heading_path": "# Bảo hành",
+      "text": "Điều 1: Thời hạn bảo hành thiết bị là 24 tháng kể từ ngày mua hàng.\n\nĐiều 2: Không áp dụng bảo hành đối với hư hỏng do rơi vỡ hoặc vào nước.",
+      "expected_chunk_count": 1,
+      "must_contain": "24 tháng"
+    }
+  ],
+  "prompt_cases": [
+    {
+      "language": "vi",
+      "thinking": false,
+      "query": "Thời hạn bảo hành là bao lâu?",
+      "chunks": [
+        {
+          "source_name": "hop_dong.pdf",
+          "page_number": 4,
+          "content_raw": "Thời hạn bảo hành là 24 tháng."
+        }
+      ],
+      "expected_header": "[Nguồn #1 | hop_dong.pdf | trang 4]",
+      "expected_think_control": "/no_think"
+    },
+    {
+      "language": "en",
+      "thinking": true,
+      "query": "What is the warranty period?",
+      "chunks": [
+        {
+          "source_name": "warranty.md",
+          "heading_path": "Terms",
+          "content_raw": "Warranty coverage lasts 24 months."
+        }
+      ],
+      "expected_header": "[Source #1 | warranty.md | Terms]",
+      "expected_think_control": "/think"
+    }
+  ]
+}

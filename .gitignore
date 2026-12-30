@@ -1,0 +1,32 @@
+# Local scratch & SDD workspace
+.superpowers/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# MLflow & generated ML artifacts
+ml/mlflow.db
+ml/mlartifacts/
+ml/mlruns/
+ml/artifacts/
+ml/data/raw/
+ml/data/processed/
+
+# Large model weights
+*.gguf
+*.bin
+*.safetensors
+*.pt
+*.pth
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

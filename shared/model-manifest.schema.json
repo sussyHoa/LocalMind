@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://localmind.local/schemas/model-manifest.schema.json",
+  "title": "LocalMind Model Manifest",
+  "type": "object",
+  "required": ["schema_version", "models"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "updated_at": {
+      "type": "string"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "role",
+          "tier",
+          "quantization",
+          "size_bytes",
+          "sha256",
+          "min_ram_mb",
+          "default_ctx",
+          "prompt_template_version",
+          "download_url"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["llm", "embedder"]
+          },
+          "tier": {
+            "type": ["integer", "null"],
+            "enum": [1, 2, 3, null]
+          },
+          "quantization": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "min_ram_mb": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "default_ctx": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prompt_template_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "download_url": {
+            "type": "string",
+            "minLength": 1
+          },
+          "base_model_id": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
