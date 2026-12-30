@@ -38,6 +38,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.localmind.app.core.DeviceTier
 import com.localmind.app.core.HardwareProfiler
+import java.util.Locale
+
+internal fun formatDownloadProgress(
+    progressPct: Int,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    speedMbps: Double
+): String {
+    val dlMb = downloadedBytes / (1024.0 * 1024.0)
+    val totalMb = totalBytes / (1024.0 * 1024.0)
+    return String.format(
+        Locale.US,
+        "Đang tải: %d%% (%.0f / %.0f MB · %.1f MB/s)",
+        progressPct,
+        dlMb,
+        totalMb,
+        speedMbps
+    )
+}
 
 private fun formatModelSize(bytes: Long): String {
     val mb = bytes / (1024.0 * 1024.0)
@@ -229,10 +248,11 @@ fun ModelsBenchmarkScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Đang tải: ${downloadState.progressPct}% (%.0f / %.0f MB · %.1f MB/s)".format(
-                                        downloadState.downloadedBytes / (1024.0 * 1024.0),
-                                        (if (downloadState.totalBytes > 0) downloadState.totalBytes else item.sizeBytes) / (1024.0 * 1024.0),
-                                        downloadState.speedMbps
+                                    text = formatDownloadProgress(
+                                        progressPct = downloadState.progressPct,
+                                        downloadedBytes = downloadState.downloadedBytes,
+                                        totalBytes = if (downloadState.totalBytes > 0) downloadState.totalBytes else item.sizeBytes,
+                                        speedMbps = downloadState.speedMbps
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.weight(1f)

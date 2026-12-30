@@ -14,6 +14,7 @@ import com.localmind.app.core.Sha256Verifier
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -45,7 +46,7 @@ class ModelDownloadWorker(
         val partFile = File("$destPath.part")
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
 
-        runCatching { setForeground(createForegroundInfo(displayName, 0, modelId.hashCode())) }
+        trySetForeground(displayName, 0, modelId.hashCode())
 
         val reqBuilder = Request.Builder().url(url)
         RangeResumeHelper.buildRangeHeader(existingBytes)?.let { reqBuilder.header("Range", it) }
@@ -91,7 +92,7 @@ class ModelDownloadWorker(
                                         KEY_SPEED_MBPS to mbPerSec
                                     )
                                 )
-                                runCatching { setForeground(createForegroundInfo(displayName, pct, modelId.hashCode())) }
+                                trySetForeground(displayName, pct, modelId.hashCode())
                             }
                         }
                     }
@@ -150,6 +151,16 @@ class ModelDownloadWorker(
                 KEY_MODEL_ID to modelId
             )
         )
+    }
+
+    private suspend fun trySetForeground(displayName: String, progressPct: Int, notifId: Int) {
+        try {
+            setForeground(createForegroundInfo(displayName, progressPct, notifId))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Android 14+/15+/16 may deny foreground promotion when notifications are restricted
+        }
     }
 
     private fun createForegroundInfo(displayName: String, progressPct: Int, notifId: Int): ForegroundInfo {

@@ -7,6 +7,7 @@ import com.localmind.app.inference.FakeLlmEngine
 import com.localmind.app.ui.knowledge.KnowledgeViewModel
 import com.localmind.app.ui.models.ModelDownloadState
 import com.localmind.app.ui.models.ModelsBenchmarkViewModel
+import com.localmind.app.ui.models.formatDownloadProgress
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,5 +100,16 @@ class ModelsAndKnowledgeViewModelTest {
         assertNull(vm.uiState.value.activeModelId)
         assertFalse(gguf.exists())
         assertTrue(vm.uiState.value.installedFiles.isEmpty())
+    }
+
+    @Test
+    fun formatDownloadProgressEscapesPercentWithoutThrowing() {
+        val zero = formatDownloadProgress(0, 0L, 396710656L, 0.0)
+        assertTrue("Expected 0% in: $zero", zero.contains("0%"))
+        assertEquals("Đang tải: 0% (0 / 378 MB · 0.0 MB/s)", zero)
+
+        val mid = formatDownloadProgress(42, 160L * 1024 * 1024, 380L * 1024 * 1024, 8.4)
+        assertTrue("Expected 42% in: $mid", mid.contains("42%"))
+        assertEquals("Đang tải: 42% (160 / 380 MB · 8.4 MB/s)", mid)
     }
 }
