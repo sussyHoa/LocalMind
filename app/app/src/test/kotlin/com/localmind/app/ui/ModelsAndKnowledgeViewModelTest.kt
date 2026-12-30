@@ -53,6 +53,10 @@ class ModelsAndKnowledgeViewModelTest {
         assertEquals(listOf("embedder"), events)
 
         events.clear()
+        vm.handleTrimMemory(level = 20, releaseEmbedder = { events.add("embedder") }, unloadLlm = { events.add("llm") })
+        assertEquals("UI_HIDDEN (20) must NOT unload LLM", listOf("embedder"), events)
+
+        events.clear()
         vm.handleTrimMemory(level = 15, releaseEmbedder = { events.add("embedder") }, unloadLlm = {
             events.add("llm")
             engine.unloadModel()

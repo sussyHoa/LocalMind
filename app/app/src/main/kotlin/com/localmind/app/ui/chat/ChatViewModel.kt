@@ -30,6 +30,14 @@ class ChatViewModel(
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var activeGenJob: Job? = null
+    @Volatile
+    private var stopRequested: Boolean = false
+    @Volatile
+    private var maxContextCharsProvider: () -> Int = { 4400 }
+
+    fun setMaxContextCharsProvider(provider: () -> Int) {
+        maxContextCharsProvider = provider
+    }
 
     fun setActiveModel(label: String, isLoaded: Boolean) {
         _uiState.update { it.copy(activeModelLabel = label, isModelLoaded = isLoaded, ramUsageMb = ramProvider()) }
@@ -61,8 +69,12 @@ class ChatViewModel(
 
     fun clearChat() {
         stopGeneration()
-        engine.clearContext()
-        _uiState.update { it.copy(messages = emptyList<ChatMessageUi>().toImmutableList()) }
+        val prev = activeGenJob
+        scope.launch {
+            prev?.join()
+            engine.clearContext()
+            _uiState.update { it.copy(messages = emptyList<ChatMessageUi>().toImmutableList()) }
+        }
     }
 
     fun sendQuickAction(action: String) {
@@ -101,13 +113,28 @@ class ChatViewModel(
             )
         }
 
+        stopRequested = false
         activeGenJob = scope.launch {
-            val chunks = if (current.ragEnabled) retrieveChunks(query, current.ragScope) else emptyList()
+            val chunks = if (current.ragEnabled) {
+                try {
+                    retrieveChunks(query, current.ragScope)
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(errorBanner = "Không tìm được tài liệu: ${e.message}") }
+                    emptyList()
+                }
+            } else emptyList()
+
+            if (stopRequested) {
+                _uiState.update { it.copy(isGenerating = false) }
+                return@launch
+            }
+
             val promptMsgs = promptBuilder.buildRagMessages(
                 query = query,
                 chunks = chunks,
                 language = current.language,
                 thinking = current.thinkingEnabled,
+                maxContextChars = maxContextCharsProvider(),
                 historyTurns = history
             )
             val formatted = promptBuilder.formatQwen3ChatPrompt(promptMsgs, thinking = current.thinkingEnabled)
@@ -185,6 +212,7 @@ class ChatViewModel(
     }
 
     fun stopGeneration() {
+        stopRequested = true
         engine.cancelGeneration()
     }
 }

@@ -4,6 +4,7 @@ import com.localmind.app.core.Sha256Verifier
 import com.localmind.app.data.ModelCatalogItem
 import com.localmind.app.data.ModelCatalogRepository
 import java.io.File
+import java.io.FileInputStream
 
 object RangeResumeHelper {
     fun buildRangeHeader(existingBytes: Long): String? {
@@ -36,6 +37,26 @@ class LocalGgufImporter(private val catalog: ModelCatalogRepository) {
             ImportResult.Verified(targetFile, sha, matched)
         } else {
             ImportResult.UnverifiedCustom(targetFile, sha)
+        }
+    }
+
+    companion object {
+        private val GGUF_MAGIC = byteArrayOf('G'.code.toByte(), 'G'.code.toByte(), 'U'.code.toByte(), 'F'.code.toByte())
+
+        fun sanitizeFileName(rawName: String): String {
+            val base = File(rawName.replace('\\', '/')).name
+            val cleaned = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            return cleaned.ifBlank { "imported_model.gguf" }
+        }
+
+        fun hasGgufMagic(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            val header = ByteArray(4)
+            FileInputStream(file).use { input ->
+                val read = input.read(header)
+                if (read < 4) return false
+            }
+            return header.contentEquals(GGUF_MAGIC)
         }
     }
 }

@@ -108,4 +108,12 @@ class SharedContractParityTest {
         assertEquals("Thời hạn là 24 tháng [Nguồn #1] và [Nguồn #9] [Nguồn #0].", parsed.visibleText)
         assertEquals(listOf(1), parsed.validCitationIndices)
     }
+
+    @Test
+    fun promptBuilderUsesGeneralSystemPromptWhenNoChunksProvided() {
+        val templates = PromptTemplates.fromJson(readSharedJson("prompt-templates.json"))
+        val builder = PromptBuilder(templates)
+        val msgs = builder.buildRagMessages("Xin chào, bạn là ai?", chunks = emptyList(), language = "vi", thinking = false)
+        assertTrue("General chat must not tell model to refuse without documents", !msgs[0].content.contains("Chỉ trả lời dựa trên các đoạn tài liệu"))
+    }
 }

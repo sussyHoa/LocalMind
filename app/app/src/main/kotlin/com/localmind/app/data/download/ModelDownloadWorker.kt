@@ -35,6 +35,21 @@ class ModelDownloadWorker(
 
         try {
             client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 416 && existingBytes > 0L) {
+                    // Partial file already reached server length — verify hash directly
+                    if (expectedSha.isBlank() || expectedSha.startsWith("0".repeat(32))) {
+                        return@withContext Result.failure(workDataOf(KEY_ERROR to "Thiếu mã SHA-256 hợp lệ để xác thực model."))
+                    }
+                    if (!Sha256Verifier.verifyOrQuarantine(partFile, expectedSha)) {
+                        return@withContext Result.failure(workDataOf(KEY_ERROR to "Kiểm tra SHA-256 thất bại — file lỗi đã bị xóa."))
+                    }
+                    if (destFile.exists()) destFile.delete()
+                    return@withContext if (partFile.renameTo(destFile)) {
+                        Result.success(workDataOf(KEY_DEST_PATH to destFile.absolutePath))
+                    } else {
+                        Result.failure(workDataOf(KEY_ERROR to "Không thể lưu file model."))
+                    }
+                }
                 if (!resp.isSuccessful && resp.code != 206) {
                     return@withContext Result.failure(workDataOf(KEY_ERROR to "HTTP ${resp.code}"))
                 }
@@ -73,13 +88,18 @@ class ModelDownloadWorker(
                 }
             }
 
-            if (expectedSha.isNotBlank() && !expectedSha.startsWith("0".repeat(32))) {
-                val ok = Sha256Verifier.verifyOrQuarantine(partFile, expectedSha)
-                if (!ok) {
-                    return@withContext Result.failure(
-                        workDataOf(KEY_ERROR to "Kiểm tra SHA-256 thất bại — file lỗi đã bị xóa.")
-                    )
-                }
+            // Fail-closed SHA-256 verification: reject blank or placeholder hashes
+            if (expectedSha.isBlank() || expectedSha.startsWith("0".repeat(32))) {
+                partFile.delete()
+                return@withContext Result.failure(
+                    workDataOf(KEY_ERROR to "Thiếu mã SHA-256 chính thức trong manifest — hãy import thủ công qua USB.")
+                )
+            }
+            val ok = Sha256Verifier.verifyOrQuarantine(partFile, expectedSha)
+            if (!ok) {
+                return@withContext Result.failure(
+                    workDataOf(KEY_ERROR to "Kiểm tra SHA-256 thất bại — file lỗi đã bị xóa.")
+                )
             }
             if (destFile.exists()) destFile.delete()
             if (!partFile.renameTo(destFile)) {

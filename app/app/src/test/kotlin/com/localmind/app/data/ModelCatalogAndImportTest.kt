@@ -69,4 +69,13 @@ class ModelCatalogAndImportTest {
         assertTrue(importer.verifyImportedFile(badFile, expectedSha256 = sha) is ImportResult.Failed)
         assertTrue(!badFile.exists())
     }
+
+    @Test
+    fun ggufHeaderValidationAndFilenameSanitizationProtectSideload() {
+        val good = tempDir.newFile("valid.gguf").apply { writeBytes("GGUF\u0003\u0000\u0000\u0000rest".toByteArray()) }
+        val notGguf = tempDir.newFile("fake.gguf").apply { writeBytes("NOTG\u0000\u0000\u0000\u0000".toByteArray()) }
+        assertTrue(com.localmind.app.data.download.LocalGgufImporter.hasGgufMagic(good))
+        assertTrue(!com.localmind.app.data.download.LocalGgufImporter.hasGgufMagic(notGguf))
+        assertEquals("model.gguf", com.localmind.app.data.download.LocalGgufImporter.sanitizeFileName("../../evil/model.gguf"))
+    }
 }

@@ -17,7 +17,7 @@ class RagAndParserTest {
         assertEquals("\"C++\" \"2026\"", FtsQuerySanitizer.sanitize("C++ (2026)"))
         assertEquals("\"foo\" \"bar\"", FtsQuerySanitizer.sanitize("foo* -bar"))
         assertEquals("\"hello\" \"world\"", FtsQuerySanitizer.sanitize("hello AND NOT OR \"world\""))
-        assertEquals("", FtsQuerySanitizer.sanitize("  *** () : \"\"  "))
+        assertEquals("", FtsQuerySanitizer.sanitize("  *** () : \"\" +++  "))
     }
 
     @Test

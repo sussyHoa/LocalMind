@@ -130,11 +130,18 @@ class ModelsBenchmarkViewModel(
             .toString(2)
     }
 
-    fun handleTrimMemory(level: Int, releaseEmbedder: () -> Unit, unloadLlm: () -> Unit) {
-        // Always release embedder first; only unload LLM under critical pressure (level >= 15)
+    fun handleTrimMemory(
+        level: Int,
+        releaseEmbedder: () -> Unit,
+        unloadLlm: () -> Unit,
+        onLlmUnloaded: () -> Unit = {}
+    ) {
+        // Release embedder first on any memory warning or UI_HIDDEN (20)
         releaseEmbedder()
-        if (level >= 15) {
+        // Only unload LLM on TRIM_MEMORY_RUNNING_CRITICAL (15) or TRIM_MEMORY_COMPLETE (80) — NEVER on UI_HIDDEN (20)!
+        if (level == 15 || level == 80) {
             unloadLlm()
+            onLlmUnloaded()
             _uiState.update { it.copy(activeModelId = null, statusMessage = "Hệ thống thiếu RAM — đã giải phóng model tạm thời.") }
         }
     }

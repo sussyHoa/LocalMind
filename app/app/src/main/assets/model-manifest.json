@@ -13,7 +13,7 @@
       "min_ram_mb": 3584,
       "default_ctx": 2048,
       "prompt_template_version": "1.0",
-      "download_url": "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf",
+      "download_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
       "notes": "Gói siêu nhẹ cho máy RAM 4 GB (FTS5-only RAG)."
     },
     {
@@ -37,7 +37,7 @@
       "role": "llm",
       "tier": 2,
       "quantization": "Q4_K_M",
-      "size_bytes": 1107414784,
+      "size_bytes": 1107414688,
       "sha256": "30f819b405205f277210341110958b38038ac3bcae6391e802eabcd9406d26dd",
       "min_ram_mb": 5632,
       "default_ctx": 4096,

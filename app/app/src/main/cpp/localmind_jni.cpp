@@ -27,11 +27,12 @@ struct EngineState {
     std::atomic<bool> cancel_requested{false};
 };
 
-std::string jstring_to_std(JNIEnv* env, jstring jstr) {
-    if (!jstr) return "";
-    const char* chars = env->GetStringUTFChars(jstr, nullptr);
-    std::string out(chars ? chars : "");
-    if (chars) env->ReleaseStringUTFChars(jstr, chars);
+std::string jbytes_to_std(JNIEnv* env, jbyteArray jbytes) {
+    if (!jbytes) return "";
+    const jsize len = env->GetArrayLength(jbytes);
+    if (len <= 0) return "";
+    std::string out(static_cast<size_t>(len), '\0');
+    env->GetByteArrayRegion(jbytes, 0, len, reinterpret_cast<jbyte*>(&out[0]));
     return out;
 }
 
@@ -46,30 +47,60 @@ std::string token_to_string(const llama_vocab* vocab, llama_token token) {
     return n > 0 ? std::string(buf, n) : "";
 }
 
-void emit_token(JNIEnv* env, jobject callback, jmethodID onToken, const std::string& utf8_buf) {
-    jstring jpiece = env->NewStringUTF(utf8_buf.c_str());
-    if (jpiece) {
-        env->CallVoidMethod(callback, onToken, jpiece);
-        env->DeleteLocalRef(jpiece);
-    }
-}
-
-// Return length of valid complete UTF-8 prefix (avoid JNI NewStringUTF crash on split multi-byte Vietnamese chars)
-size_t valid_utf8_prefix_len(const std::string& s) {
+// Validate complete UTF-8 byte sequence prefix (handles 1..4 byte chars & checks continuation bytes 0x80..0xBF).
+// Returns pair(valid_prefix_len, need_more_bytes).
+std::string pop_valid_utf8_prefix(std::string& pending) {
+    std::string out;
     size_t i = 0;
-    const size_t n = s.size();
+    const size_t n = pending.size();
     while (i < n) {
-        unsigned char c = static_cast<unsigned char>(s[i]);
+        const unsigned char c = static_cast<unsigned char>(pending[i]);
         size_t len = 0;
         if (c < 0x80) len = 1;
-        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xE0) == 0xC0 && c >= 0xC2) len = 2;
         else if ((c & 0xF0) == 0xE0) len = 3;
-        else if ((c & 0xF8) == 0xF0) len = 4;
-        else { i++; continue; }
-        if (i + len > n) break;
+        else if ((c & 0xF8) == 0xF0 && c <= 0xF4) len = 4;
+        else {
+            // Invalid lead/stray byte — skip safely
+            out.append("\xEF\xBF\xBD");
+            i++;
+            continue;
+        }
+        if (i + len > n) {
+            break; // Incomplete multi-byte char — wait for next token
+        }
+        bool ok = true;
+        for (size_t k = 1; k < len; ++k) {
+            const unsigned char cont = static_cast<unsigned char>(pending[i + k]);
+            if ((cont & 0xC0) != 0x80) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) {
+            out.append("\xEF\xBF\xBD");
+            i++;
+            continue;
+        }
+        out.append(pending, i, len);
         i += len;
     }
-    return i;
+    pending.erase(0, i);
+    return out;
+}
+
+bool emit_token_bytes(JNIEnv* env, jobject callback, jmethodID onTokenBytes, const std::string& utf8_buf) {
+    if (utf8_buf.empty()) return true;
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(utf8_buf.size()));
+    if (!arr) return false;
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(utf8_buf.size()), reinterpret_cast<const jbyte*>(utf8_buf.data()));
+    env->CallVoidMethod(callback, onTokenBytes, arr);
+    env->DeleteLocalRef(arr);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -80,7 +111,7 @@ JNIEXPORT jlong JNICALL
 Java_com_localmind_app_inference_LlamaCppEngine_nativeLoadModel(
     JNIEnv* env,
     jobject /*thiz*/,
-    jstring jModelPath,
+    jbyteArray jModelPath,
     jint nCtx,
     jint nThreads
 ) {
@@ -89,7 +120,7 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeLoadModel(
         llama_backend_init();
     }
 
-    const std::string model_path = jstring_to_std(env, jModelPath);
+    const std::string model_path = jbytes_to_std(env, jModelPath);
     LOGI("Loading GGUF model: %s (n_ctx=%d, n_threads=%d)", model_path.c_str(), nCtx, nThreads);
 
     llama_model_params mparams = llama_model_default_params();
@@ -127,7 +158,7 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
-    jstring jPrompt,
+    jbyteArray jPrompt,
     jint maxTokens,
     jfloat temperature,
     jobject callback
@@ -136,21 +167,24 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
     jdouble result[5] = {2.0, 0.0, 0.0, 0.0, 0.0};
     auto make_result = [&]() {
         jdoubleArray arr = env->NewDoubleArray(5);
-        env->SetDoubleArrayRegion(arr, 0, 5, result);
+        if (arr) env->SetDoubleArrayRegion(arr, 0, 5, result);
         return arr;
     };
 
-    if (!state || !state->ctx || !state->vocab) {
+    if (!state || !state->ctx || !state->vocab || !callback) {
         return make_result();
     }
+
+    jclass cbClass = env->GetObjectClass(callback);
+    if (!cbClass) return make_result();
+    jmethodID onTokenBytes = env->GetMethodID(cbClass, "onTokenBytes", "([B)V");
+    env->DeleteLocalRef(cbClass);
+    if (!onTokenBytes) return make_result();
 
     state->cancel_requested.store(false);
     llama_memory_clear(llama_get_memory(state->ctx), true);
 
-    const std::string prompt = jstring_to_std(env, jPrompt);
-    jclass cbClass = env->GetObjectClass(callback);
-    jmethodID onToken = env->GetMethodID(cbClass, "onToken", "(Ljava/lang/String;)V");
-
+    const std::string prompt = jbytes_to_std(env, jPrompt);
     int32_t n_prompt_est = static_cast<int32_t>(prompt.size()) + 16;
     std::vector<llama_token> tokens(n_prompt_est);
     int32_t n_prompt = llama_tokenize(
@@ -179,14 +213,21 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
     }
     tokens.resize(n_prompt);
 
-    const int max_prompt_allowed = std::max(64, state->n_ctx - 64);
+    // Reserve >= 256 tokens for generation while preserving the system prompt head
+    const int reserve_gen = std::min(256, state->n_ctx / 4);
+    const int max_prompt_allowed = std::max(64, state->n_ctx - reserve_gen);
     if (static_cast<int>(tokens.size()) > max_prompt_allowed) {
-        tokens.erase(tokens.begin(), tokens.end() - max_prompt_allowed);
+        const int keep_head = std::min(192, max_prompt_allowed / 3);
+        const int keep_tail = max_prompt_allowed - keep_head;
+        std::vector<llama_token> trimmed;
+        trimmed.reserve(max_prompt_allowed);
+        trimmed.insert(trimmed.end(), tokens.begin(), tokens.begin() + keep_head);
+        trimmed.insert(trimmed.end(), tokens.end() - keep_tail, tokens.end());
+        tokens.swap(trimmed);
         n_prompt = static_cast<int32_t>(tokens.size());
     }
 
     const auto t_start = std::chrono::steady_clock::now();
-    // Prefill prompt in chunks of 512
     const int batch_cap = 512;
     llama_batch batch = llama_batch_init(batch_cap, 0, 1);
     for (int offset = 0; offset < n_prompt; offset += batch_cap) {
@@ -226,9 +267,11 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
 
     int cur_pos = n_prompt;
     int gen_count = 0;
+    bool first_emitted = false;
     double ttft_ms = prefill_ms;
     std::string pending_utf8;
     bool cancelled = false;
+    bool decode_error = false;
     auto t_gen_start = std::chrono::steady_clock::now();
 
     for (int step = 0; step < maxTokens && cur_pos < state->n_ctx; ++step) {
@@ -243,14 +286,17 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
         llama_sampler_accept(sampler, next_tok);
 
         pending_utf8 += token_to_string(state->vocab, next_tok);
-        const size_t safe_len = valid_utf8_prefix_len(pending_utf8);
-        if (safe_len > 0) {
-            if (gen_count == 0) {
+        const std::string ready = pop_valid_utf8_prefix(pending_utf8);
+        if (!ready.empty()) {
+            if (!first_emitted) {
+                first_emitted = true;
                 ttft_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
                 t_gen_start = std::chrono::steady_clock::now();
             }
-            emit_token(env, callback, onToken, pending_utf8.substr(0, safe_len));
-            pending_utf8.erase(0, safe_len);
+            if (!emit_token_bytes(env, callback, onTokenBytes, ready)) {
+                cancelled = true;
+                break;
+            }
         }
         gen_count++;
 
@@ -261,13 +307,9 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
         batch.seq_id[0][0] = 0;
         batch.logits[0] = true;
         if (llama_decode(state->ctx, batch) != 0) {
+            decode_error = true;
             break;
         }
-    }
-
-    if (!pending_utf8.empty()) {
-        size_t safe_len = valid_utf8_prefix_len(pending_utf8);
-        if (safe_len > 0) emit_token(env, callback, onToken, pending_utf8.substr(0, safe_len));
     }
 
     const double gen_ms = std::max(1.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_gen_start).count());
@@ -276,7 +318,7 @@ Java_com_localmind_app_inference_LlamaCppEngine_nativeGenerateStream(
     llama_sampler_free(sampler);
     llama_batch_free(batch);
 
-    result[0] = cancelled ? 1.0 : 0.0;
+    result[0] = decode_error ? 2.0 : (cancelled ? 1.0 : 0.0);
     result[1] = ttft_ms;
     result[2] = prompt_tps;
     result[3] = gen_tps;

@@ -52,18 +52,25 @@ class PromptBuilder(private val templates: PromptTemplates) {
         historyTurns: List<ChatPromptMessage> = emptyList()
     ): List<ChatPromptMessage> {
         val langKey = resolveTemplateLang(language, query)
-        val systemPrompt = templates.ragSystem[language] ?: templates.ragSystem.getValue("vi")
         val thinkControl = if (thinking) templates.thinkOn else templates.thinkOff
 
+        if (chunks.isEmpty()) {
+            val generalSystem = if (langKey == "en") {
+                "You are LocalMind, a helpful, concise private offline AI assistant. Respond clearly in English."
+            } else {
+                "Bạn là LocalMind, trợ lý AI cá nhân thông minh chạy hoàn toàn offline. Hãy trả lời rõ ràng, tự nhiên bằng tiếng Việt, không dùng chữ Trung Quốc."
+            }
+            val out = mutableListOf(ChatPromptMessage("system", generalSystem))
+            if (historyTurns.isNotEmpty()) out.addAll(historyTurns.takeLast(8))
+            out.add(ChatPromptMessage("user", "${query.trim()}\n$thinkControl"))
+            return out
+        }
+
+        val systemPrompt = templates.ragSystem[language] ?: templates.ragSystem.getValue("vi")
         val out = mutableListOf(ChatPromptMessage("system", systemPrompt))
         // Sliding window: keep at most last 4 turns (8 messages)
         if (historyTurns.isNotEmpty()) {
             out.addAll(historyTurns.takeLast(8))
-        }
-
-        if (chunks.isEmpty()) {
-            out.add(ChatPromptMessage("user", "${query.trim()}\n$thinkControl"))
-            return out
         }
 
         val blocks = mutableListOf<String>()

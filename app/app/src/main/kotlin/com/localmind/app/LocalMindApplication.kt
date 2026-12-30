@@ -87,35 +87,31 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
             ramProvider = { ProcessMemoryReader.readProcessRssMb() },
             retrieveChunks = { query, ragScope ->
                 val ftsQuery = FtsQuerySanitizer.sanitize(query)
-                val allEntities = database.chunkDao().getAll()
                 val docsById = database.documentDao().getAll().associateBy { it.documentId }
-                val allIndexed = allEntities.map { e ->
-                    IndexedChunk(
-                        chunk = DocumentChunk(
-                            e.chunkId, e.documentId, e.sourceName, e.chunkIndex,
-                            e.contentRaw, e.contentNormalized, e.pageNumber, e.headingPath
-                        ),
-                        isNote = docsById[e.documentId]?.isNote == true,
-                        embedding = VectorCodec.decode(e.embeddingBlob)
-                    )
-                }
                 val ftsHits = if (ftsQuery.isNotEmpty()) {
-                    database.chunkDao().searchFts(ftsQuery, limit = 15).map { e ->
+                    database.chunkDao().searchFts(ftsQuery, limit = 30).map { e ->
                         DocumentChunk(
                             e.chunkId, e.documentId, e.sourceName, e.chunkIndex,
                             e.contentRaw, e.contentNormalized, e.pageNumber, e.headingPath
                         )
                     }
                 } else emptyList()
-
+                val scopedCandidates = ftsHits.map { ch ->
+                    IndexedChunk(
+                        chunk = ch,
+                        isNote = docsById[ch.documentId]?.isNote == true,
+                        embedding = null
+                    )
+                }
+                val activeCtx = modelsViewModel.uiState.value.selectedCtx
                 val activeTier = modelsViewModel.uiState.value.profile.activeTier
                 retriever.fuseAndSelect(
                     ftsRanked = ftsHits,
                     vectorRanked = emptyList(),
-                    allCandidates = allIndexed,
+                    allCandidates = scopedCandidates,
                     tier = activeTier,
                     scope = ragScope,
-                    maxContextChars = (modelsViewModel.uiState.value.selectedCtx * 1.6).toInt()
+                    maxContextChars = (activeCtx * 1.4).toInt()
                 )
             }
         )
@@ -164,6 +160,9 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                 mi.availMem
             }
         )
+        chatViewModel.setMaxContextCharsProvider {
+            (modelsViewModel.uiState.value.selectedCtx * 1.4).toInt()
+        }
 
         appScope.launch(Dispatchers.IO) {
             val savedDocs = database.documentDao().getAll().map {
@@ -178,7 +177,8 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
         modelsViewModel.handleTrimMemory(
             level = level,
             releaseEmbedder = { embedder.close() },
-            unloadLlm = { llmEngine.unloadModel() }
+            unloadLlm = { llmEngine.unloadModel() },
+            onLlmUnloaded = { chatViewModel.setActiveModel("Chưa nạp model (đã giải phóng RAM)", false) }
         )
     }
 }
