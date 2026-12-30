@@ -7,22 +7,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.lifecycleScope
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
-import androidx.work.workDataOf
+import androidx.compose.ui.Modifier
+import com.localmind.app.core.CrashLogger
 import com.localmind.app.data.download.ImportResult
 import com.localmind.app.data.download.LocalGgufImporter
-import com.localmind.app.data.download.ModelDownloadWorker
 import com.localmind.app.data.parser.MarkdownDocumentParser
 import com.localmind.app.data.parser.ParseResult
 import com.localmind.app.data.parser.PdfDocumentParser
@@ -45,6 +43,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private lateinit var app: LocalMindApplication
     private var pendingCustomModel by mutableStateOf<Pair<File, String>?>(null)
+    private var lastCrashLog by mutableStateOf<String?>(null)
 
     private val importDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -62,8 +61,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         app = application as LocalMindApplication
-
-        observeDownloads()
+        lastCrashLog = CrashLogger.consumeLastCrash(filesDir)
 
         setContent {
             LocalMindTheme {
@@ -126,84 +124,24 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
-            }
-        }
-    }
 
-    private fun observeDownloads() {
-        val modelsDir = File(filesDir, "models").apply { mkdirs() }
-        val handledSuccessIds = mutableSetOf<UUID>()
-
-        lifecycleScope.launch {
-            WorkManager.getInstance(this@MainActivity)
-                .getWorkInfosByTagFlow(DOWNLOAD_WORK_TAG)
-                .collect { infos ->
-                    for (info in infos) {
-                        val modelId = info.tags
-                            .firstOrNull { it.startsWith(MODEL_TAG_PREFIX) }
-                            ?.removePrefix(MODEL_TAG_PREFIX)
-                            ?: info.progress.getString(ModelDownloadWorker.KEY_MODEL_ID)
-                            ?: info.outputData.getString(ModelDownloadWorker.KEY_MODEL_ID)
-                            ?: continue
-
-                        when (info.state) {
-                            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
-                                app.modelsViewModel.updateDownloadState(
-                                    modelId,
-                                    ModelDownloadState.Downloading(
-                                        progressPct = 0,
-                                        downloadedBytes = 0L,
-                                        totalBytes = app.catalogRepo.allModels()
-                                            .firstOrNull { it.modelId == modelId }?.sizeBytes ?: 0L,
-                                        speedMbps = 0.0
-                                    )
-                                )
-                            }
-                            WorkInfo.State.RUNNING -> {
-                                val pct = info.progress.getInt(ModelDownloadWorker.KEY_PROGRESS_PCT, 0)
-                                val downloaded = info.progress.getLong(ModelDownloadWorker.KEY_DOWNLOADED_BYTES, 0L)
-                                val speed = info.progress.getDouble(ModelDownloadWorker.KEY_SPEED_MBPS, 0.0)
-                                val total = app.catalogRepo.allModels()
-                                    .firstOrNull { it.modelId == modelId }?.sizeBytes ?: 0L
-                                app.modelsViewModel.updateDownloadState(
-                                    modelId,
-                                    ModelDownloadState.Downloading(pct, downloaded, total, speed)
-                                )
-                            }
-                            WorkInfo.State.SUCCEEDED -> {
-                                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
-                                if (handledSuccessIds.add(info.id)) {
-                                    withContext(Dispatchers.IO) {
-                                        app.modelsViewModel.refreshInstalledFiles(modelsDir)
-                                        if (!app.llmEngine.isLoaded) {
-                                            val file = File(modelsDir, "$modelId.gguf")
-                                            if (file.exists()) {
-                                                val item = app.catalogRepo.allModels().firstOrNull { it.modelId == modelId }
-                                                val ok = app.modelsViewModel.activateLocalModel(
-                                                    modelId = modelId,
-                                                    filePath = file.absolutePath,
-                                                    fileSizeBytes = file.length(),
-                                                    shaVerified = true
-                                                )
-                                                if (ok) {
-                                                    app.chatViewModel.setActiveModel(item?.displayName ?: modelId, true)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            WorkInfo.State.FAILED -> {
-                                val err = info.outputData.getString(ModelDownloadWorker.KEY_ERROR)
-                                    ?: "Tải model thất bại."
-                                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Failed(err))
-                            }
-                            WorkInfo.State.CANCELLED -> {
-                                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
-                            }
+                lastCrashLog?.let { crashText ->
+                    AlertDialog(
+                        onDismissRequest = { lastCrashLog = null },
+                        title = { Text("Báo cáo lỗi lần trước") },
+                        text = {
+                            Text(
+                                text = crashText,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        },
+                        confirmButton = {
+                            Button(onClick = { lastCrashLog = null }) { Text("Đóng") }
                         }
-                    }
+                    )
                 }
+            }
         }
     }
 
@@ -385,37 +323,50 @@ class MainActivity : ComponentActivity() {
 
     private fun enqueueDownload(modelId: String) {
         val item = app.catalogRepo.allModels().firstOrNull { it.modelId == modelId } ?: return
-        val ext = if (item.role == "embedder") "onnx" else "gguf"
-        val dest = File(File(filesDir, "models").apply { mkdirs() }, "${item.modelId}.$ext")
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
         app.modelsViewModel.updateDownloadState(
             modelId,
             ModelDownloadState.Downloading(0, 0L, item.sizeBytes, 0.0)
         )
-        val req = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
-            .addTag(DOWNLOAD_WORK_TAG)
-            .addTag(modelTag(modelId))
-            .setInputData(
-                workDataOf(
-                    ModelDownloadWorker.KEY_URL to item.downloadUrl,
-                    ModelDownloadWorker.KEY_DEST_PATH to dest.absolutePath,
-                    ModelDownloadWorker.KEY_EXPECTED_SHA256 to item.sha256,
-                    ModelDownloadWorker.KEY_TOTAL_BYTES to item.sizeBytes,
-                    ModelDownloadWorker.KEY_MODEL_ID to item.modelId,
-                    ModelDownloadWorker.KEY_DISPLAY_NAME to item.displayName
+        app.downloadManager.startDownload(
+            scope = app.appScope,
+            item = item,
+            modelsDir = modelsDir,
+            onProgress = { pct, downloaded, total, speed ->
+                app.modelsViewModel.updateDownloadState(
+                    modelId,
+                    ModelDownloadState.Downloading(pct, downloaded, total, speed)
                 )
-            )
-            .build()
-        WorkManager.getInstance(this).enqueueUniqueWork(modelId, ExistingWorkPolicy.KEEP, req)
+            },
+            onSuccess = { destFile ->
+                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
+                app.modelsViewModel.refreshInstalledFiles(modelsDir)
+                if (!app.llmEngine.isLoaded) {
+                    val ok = app.modelsViewModel.activateLocalModel(
+                        modelId = modelId,
+                        filePath = destFile.absolutePath,
+                        fileSizeBytes = destFile.length(),
+                        shaVerified = true
+                    )
+                    if (ok) {
+                        app.chatViewModel.setActiveModel(item.displayName, true)
+                    }
+                } else {
+                    app.modelsViewModel.setStatusMessage("Đã tải xong ${item.displayName} (SHA-256 hợp lệ).")
+                }
+            },
+            onError = { error ->
+                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Failed(error))
+                app.modelsViewModel.setStatusMessage("Lỗi tải $modelId: $error")
+            }
+        )
     }
 
     private fun cancelDownload(modelId: String) {
-        WorkManager.getInstance(this).cancelUniqueWork(modelId)
-        app.appScope.launch(Dispatchers.IO) {
-            val modelsDir = File(filesDir, "models")
-            File(modelsDir, "$modelId.gguf.part").delete()
-            app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
-            app.modelsViewModel.setStatusMessage("Đã hủy tải $modelId.")
-        }
+        val modelsDir = File(filesDir, "models")
+        app.downloadManager.cancelDownload(modelId, modelsDir)
+        app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
+        app.modelsViewModel.setStatusMessage("Đã hủy tải $modelId.")
     }
 
     private fun activateInstalledModel(modelId: String) {
@@ -449,11 +400,5 @@ class MainActivity : ComponentActivity() {
                 onUnloaded = { app.chatViewModel.setActiveModel("Chưa nạp model", false) }
             )
         }
-    }
-
-    companion object {
-        const val DOWNLOAD_WORK_TAG = "localmind_model_download"
-        const val MODEL_TAG_PREFIX = "model:"
-        fun modelTag(modelId: String): String = "$MODEL_TAG_PREFIX$modelId"
     }
 }

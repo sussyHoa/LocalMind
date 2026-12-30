@@ -4,12 +4,15 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.os.Build
+import androidx.work.WorkManager
+import com.localmind.app.core.CrashLogger
 import com.localmind.app.core.HardwareProfiler
 import com.localmind.app.core.ProcessMemoryReader
 import com.localmind.app.data.ModelCatalogRepository
 import com.localmind.app.data.db.ChunkEntity
 import com.localmind.app.data.db.DocumentEntity
 import com.localmind.app.data.db.LocalMindDatabase
+import com.localmind.app.data.download.ModelDownloadManager
 import com.localmind.app.domain.ChunkingConfig
 import com.localmind.app.domain.DocumentChunk
 import com.localmind.app.domain.DocumentChunker
@@ -27,6 +30,7 @@ import com.localmind.app.ui.knowledge.KnowledgeItemUi
 import com.localmind.app.ui.knowledge.KnowledgeViewModel
 import com.localmind.app.ui.models.ModelsBenchmarkViewModel
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,7 +38,16 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class LocalMindApplication : Application(), ComponentCallbacks2 {
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val coroutineErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        runCatching {
+            if (::modelsViewModel.isInitialized) {
+                modelsViewModel.setStatusMessage("Lỗi nền: ${throwable.message ?: throwable.javaClass.simpleName}")
+            }
+        }
+    }
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + coroutineErrorHandler)
+
+    val downloadManager = ModelDownloadManager()
 
     lateinit var database: LocalMindDatabase
         private set
@@ -57,6 +70,7 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(filesDir)
         PDFBoxResourceLoader.init(applicationContext)
         database = LocalMindDatabase.getInstance(this)
         embedder = OnnxMultilingualE5Embedder()
@@ -165,6 +179,7 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
         }
 
         appScope.launch(Dispatchers.IO) {
+            runCatching { WorkManager.getInstance(this@LocalMindApplication).cancelAllWork() }
             val savedDocs = database.documentDao().getAll().map {
                 KnowledgeItemUi(it.documentId, it.title, it.sourceName, it.isNote, it.pageCount, it.chunkCount, it.status)
             }

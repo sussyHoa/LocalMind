@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.localmind.app.BuildConfig
 import com.localmind.app.core.DeviceTier
 import com.localmind.app.core.HardwareProfiler
 import java.util.Locale
@@ -90,7 +91,7 @@ fun ModelsBenchmarkScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text("Thiết bị & Phân khúc AI", style = MaterialTheme.typography.titleMedium)
+                        Text("Thiết bị & Phân khúc AI · v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(

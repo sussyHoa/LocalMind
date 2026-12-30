@@ -1,11 +1,19 @@
 package com.localmind.app.data
 
+import com.localmind.app.core.CrashLogger
 import com.localmind.app.core.DeviceTier
 import com.localmind.app.data.download.ImportResult
 import com.localmind.app.data.download.LocalGgufImporter
+import com.localmind.app.data.download.ModelDownloadManager
 import com.localmind.app.data.download.RangeResumeHelper
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -91,5 +99,45 @@ class ModelCatalogAndImportTest {
         assertTrue(com.localmind.app.data.download.LocalGgufImporter.hasGgufMagic(good))
         assertTrue(!com.localmind.app.data.download.LocalGgufImporter.hasGgufMagic(notGguf))
         assertEquals("model.gguf", com.localmind.app.data.download.LocalGgufImporter.sanitizeFileName("../../evil/model.gguf"))
+    }
+
+    @Test
+    fun crashLoggerConsumesSavedTraceAndDownloadManagerRejectsInvalidInputsSafely() {
+        val filesDir = tempDir.newFolder("files")
+        File(filesDir, "last_crash.txt").writeText("java.lang.RuntimeException: boom", Charsets.UTF_8)
+        val captured = CrashLogger.consumeLastCrash(filesDir)
+        assertTrue(captured?.contains("boom") == true)
+        assertNull(CrashLogger.consumeLastCrash(filesDir))
+
+        val manager = ModelDownloadManager()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val latch = CountDownLatch(1)
+        var reportedError: String? = null
+        val badItem = ModelCatalogItem(
+            modelId = "bad-model",
+            displayName = "Bad",
+            role = "llm",
+            tier = 1,
+            quantization = "Q4_K_M",
+            sizeBytes = 1024L,
+            sha256 = "0".repeat(64),
+            minRamMb = 3584,
+            defaultCtx = 2048,
+            downloadUrl = "https://example.com/bad.gguf"
+        )
+        manager.startDownload(
+            scope = scope,
+            item = badItem,
+            modelsDir = tempDir.newFolder("dl"),
+            onProgress = { _, _, _, _ -> },
+            onSuccess = { latch.countDown() },
+            onError = { err ->
+                reportedError = err
+                latch.countDown()
+            }
+        )
+        assertTrue("Expected onError callback", latch.await(5, TimeUnit.SECONDS))
+        assertTrue("Expected SHA error message, got: $reportedError", reportedError?.contains("SHA-256") == true)
+        scope.cancel()
     }
 }
