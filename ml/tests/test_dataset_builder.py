@@ -154,3 +154,47 @@ def test_build_sft_dataset_isolates_distractors_within_each_split(tmp_path: Path
     assert len(loaded_train) == m["split_counts"]["train"]
 
 
+def test_augment_training_abstentions_excludes_val_and_test_doc_ids():
+    from localmind_ml.data.builder import augment_training_abstentions
+
+    train = [_make_example(0, "vi:TrainDoc0", text="Nội dung train 0."), _make_example(1, "en:TrainDoc1", slice_name="en_qa", text="English train 1.")]
+    val = [_make_example(2, "vi:ValDoc", text="Nội dung val.")]
+    test = [_make_example(3, "en:TestDoc", slice_name="en_qa", text="English test.")]
+
+    vi_unans = [
+        {"title": "ValDoc", "context": "Leak val.", "question": "Q leak val?", "answers": {"text": [], "answer_start": []}},
+        {"title": "FreshVI", "context": "Đoạn văn mới không chứa đáp án.", "question": "Q fresh vi?", "answers": {"text": [], "answer_start": []}},
+        {"title": "PiiVI", "context": "Liên hệ leak@example.com để biết.", "question": "Q pii vi?", "answers": {"text": [], "answer_start": []}},
+    ]
+    en_unans = [
+        {"title": "TestDoc", "context": "Leak test.", "question": "Q leak test?", "answers": {"text": [], "answer_start": []}},
+        {"title": "FreshEN", "context": "New English excerpt without answer.", "question": "Q fresh en?", "answers": {"text": [], "answer_start": []}},
+    ]
+
+    augmented, added_stats = augment_training_abstentions(
+        train_examples=train,
+        val_examples=val,
+        test_examples=test,
+        vi_unanswerable_rows=vi_unans,
+        en_unanswerable_rows=en_unans,
+        add_vi=5,
+        add_en=5,
+        seed=42,
+    )
+    forbidden = {e.source_doc_id for e in val + test}
+    aug_docs = {e.source_doc_id for e in augmented}
+    assert aug_docs.isdisjoint(forbidden)
+    assert added_stats["vi_added"] == 1
+    assert added_stats["en_added"] == 1
+    assert added_stats["pii_dropped"] == 1
+    new_rows = augmented[len(train):]
+    for ex in new_rows:
+        assert ex.is_unanswerable is True
+        assert ex.slice_name == "abstention"
+        assert ex.expected_citations == []
+        assert len(ex.chunks) >= 2
+        for ch in ex.chunks:
+            assert ch["source_name"].startswith("doc_")
+
+
+

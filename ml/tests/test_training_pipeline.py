@@ -137,6 +137,19 @@ def test_build_sft_kwargs_uses_transformers_v5_api():
     assert row["completion"] == [{"role": "assistant", "content": "A [Nguồn #1]."}]
 
 
+def test_qlora_v2_config_pins_balanced_training_values():
+    v2_path = Path(__file__).resolve().parents[1] / "configs" / "qwen3_1_7b_qlora_v2.yaml"
+    cfg = load_train_config(v2_path)
+    assert cfg.model_output_name == "localmind-qwen3-1.7b-rag-v2"
+    assert cfg.train_jsonl == "data/processed/train_v2.jsonl"
+    assert cfg.dataset_manifest == "data/processed/dataset_manifest_v2.json"
+    assert cfg.output_dir == "artifacts/lora/localmind-qwen3-1.7b-rag-v2"
+    assert cfg.learning_rate == 1.5e-4
+    assert cfg.num_train_epochs == 2
+    assert cfg.seed == 42
+
+
+
 def test_format_sft_example_rejects_clipped_citation():
     import pytest
 

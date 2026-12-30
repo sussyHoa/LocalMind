@@ -460,3 +460,94 @@ def fetch_and_assemble_free_dataset(
         seed=seed,
         add_in_split_distractors=True,
     )
+
+
+def augment_training_abstentions(
+    train_examples: list[RagExample],
+    val_examples: list[RagExample],
+    test_examples: list[RagExample],
+    vi_unanswerable_rows: list[dict[str, Any]],
+    en_unanswerable_rows: list[dict[str, Any]],
+    add_vi: int = 350,
+    add_en: int = 200,
+    distractors_per_example: int = 2,
+    seed: int = 42,
+    shared_dir: Path | None = None,
+) -> tuple[list[RagExample], dict[str, int]]:
+    """Append unseen VI/EN unanswerable rows strictly to train_examples (zero val/test doc leakage)."""
+    rng = random.Random(seed)
+    tpl = load_prompt_templates(shared_dir)
+    forbidden_docs = {ex.source_doc_id for ex in val_examples} | {ex.source_doc_id for ex in test_examples}
+    seen_questions = {ex.query.strip().lower() for ex in train_examples}
+
+    train_pool: list[tuple[str, dict[str, Any]]] = []
+    seen_pool_docs: set[str] = set()
+    for ex in train_examples:
+        if ex.source_doc_id not in seen_pool_docs and ex.chunks:
+            seen_pool_docs.add(ex.source_doc_id)
+            train_pool.append((ex.source_doc_id, dict(ex.chunks[0])))
+
+    pii_dropped = 0
+    vi_added = 0
+    en_added = 0
+    augmented: list[RagExample] = list(train_examples)
+
+    def _add_rows(
+        rows: list[dict[str, Any]],
+        lang: Literal["vi", "en"],
+        limit: int,
+    ) -> int:
+        nonlocal pii_dropped
+        pool = list(rows)
+        rng.shuffle(pool)
+        added = 0
+        for idx, row in enumerate(pool):
+            if added >= limit:
+                break
+            answers = row.get("answers", {}).get("text") or []
+            if answers and str(answers[0]).strip():
+                continue
+            raw_title = str(row.get("title") or f"aug_{lang}_{idx}").strip()
+            doc_id = f"{lang}:{raw_title}"
+            if doc_id in forbidden_docs:
+                continue
+            question = str(row.get("question", "")).strip()
+            if not question or question.lower() in seen_questions:
+                continue
+            ctx = str(row.get("context", "")).strip()[:950]
+            if not ctx:
+                continue
+            if detect_pii(ctx) or detect_pii(question):
+                pii_dropped += 1
+                continue
+            candidates = [
+                {**dict(ch), "source_name": _neutral_source_name(p_doc_id)}
+                for p_doc_id, ch in train_pool
+                if p_doc_id != doc_id
+            ]
+            k = min(distractors_per_example, len(candidates))
+            gold_chunk = {"source_name": _neutral_source_name(doc_id), "content_raw": ctx, "page_number": 1}
+            chunks = [gold_chunk] + [dict(ch) for ch in rng.sample(candidates, k=k)]
+            rng.shuffle(chunks)
+            augmented.append(
+                RagExample(
+                    example_id=f"abst-v2-{lang}-{added:05d}",
+                    source_doc_id=doc_id,
+                    slice_name="abstention",
+                    language=lang,
+                    query=question,
+                    chunks=chunks,
+                    reference_answer=tpl["abstention_phrase"][lang],
+                    expected_citations=[],
+                    is_unanswerable=True,
+                    thinking=False,
+                )
+            )
+            seen_questions.add(question.lower())
+            added += 1
+        return added
+
+    vi_added = _add_rows(vi_unanswerable_rows, "vi", add_vi)
+    en_added = _add_rows(en_unanswerable_rows, "en", add_en)
+    return augmented, {"vi_added": vi_added, "en_added": en_added, "pii_dropped": pii_dropped}
+
