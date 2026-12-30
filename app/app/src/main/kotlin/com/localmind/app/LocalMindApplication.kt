@@ -169,6 +169,8 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                 KnowledgeItemUi(it.documentId, it.title, it.sourceName, it.isNote, it.pageCount, it.chunkCount, it.status)
             }
             knowledgeViewModel.setItems(savedDocs)
+            val modelsDir = java.io.File(filesDir, "models").apply { mkdirs() }
+            modelsViewModel.refreshInstalledFiles(modelsDir)
         }
     }
 

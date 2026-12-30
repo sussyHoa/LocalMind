@@ -15,7 +15,7 @@ enum class DeviceTier(
         tierNumber = 1,
         labelVi = "Phổ thông (RAM < 6 GB)",
         labelEn = "Entry (RAM < 6 GB)",
-        defaultModelId = "qwen3-0.6b-q4km",
+        defaultModelId = "localmind-qwen3-0.6b-rag-v1-q4km",
         defaultContextLength = 2048,
         peakRssBudgetMb = 1100,
         enableHybridEmbedding = false,

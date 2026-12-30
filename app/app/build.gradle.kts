@@ -23,7 +23,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -47,9 +47,30 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("LOCALMIND_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("LOCALMIND_KEYSTORE_PASS")
+                keyAlias = System.getenv("LOCALMIND_KEY_ALIAS")
+                keyPassword = System.getenv("LOCALMIND_KEY_PASS")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            val ksPath = System.getenv("LOCALMIND_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             isDebuggable = true
@@ -79,7 +100,11 @@ android {
 
     packaging {
         resources {
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "org/bouncycastle/pqc/**",
+                "META-INF/versions/**"
+            )
         }
     }
 
@@ -119,7 +144,6 @@ dependencies {
     implementation(libs.requery.sqlite)
 
     implementation(libs.pdfbox.android)
-    implementation(libs.onnxruntime.android)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)
 

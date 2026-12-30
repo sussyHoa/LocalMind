@@ -1,12 +1,19 @@
 package com.localmind.app.data.download
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.localmind.app.core.Sha256Verifier
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -17,18 +24,28 @@ class ModelDownloadWorker(
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
-    private val client = OkHttpClient.Builder().followRedirects(true).build()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val url = inputData.getString(KEY_URL) ?: return@withContext Result.failure()
         val destPath = inputData.getString(KEY_DEST_PATH) ?: return@withContext Result.failure()
         val expectedSha = inputData.getString(KEY_EXPECTED_SHA256) ?: ""
         val totalExpected = inputData.getLong(KEY_TOTAL_BYTES, -1L)
+        val modelId = inputData.getString(KEY_MODEL_ID) ?: File(destPath).nameWithoutExtension
+        val displayName = inputData.getString(KEY_DISPLAY_NAME) ?: modelId
 
         val destFile = File(destPath)
         destFile.parentFile?.mkdirs()
         val partFile = File("$destPath.part")
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
+
+        runCatching { setForeground(createForegroundInfo(displayName, 0, modelId.hashCode())) }
 
         val reqBuilder = Request.Builder().url(url)
         RangeResumeHelper.buildRangeHeader(existingBytes)?.let { reqBuilder.header("Range", it) }
@@ -36,26 +53,17 @@ class ModelDownloadWorker(
         try {
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code == 416 && existingBytes > 0L) {
-                    // Partial file already reached server length — verify hash directly
-                    if (expectedSha.isBlank() || expectedSha.startsWith("0".repeat(32))) {
-                        return@withContext Result.failure(workDataOf(KEY_ERROR to "Thiếu mã SHA-256 hợp lệ để xác thực model."))
-                    }
-                    if (!Sha256Verifier.verifyOrQuarantine(partFile, expectedSha)) {
-                        return@withContext Result.failure(workDataOf(KEY_ERROR to "Kiểm tra SHA-256 thất bại — file lỗi đã bị xóa."))
-                    }
-                    if (destFile.exists()) destFile.delete()
-                    return@withContext if (partFile.renameTo(destFile)) {
-                        Result.success(workDataOf(KEY_DEST_PATH to destFile.absolutePath))
-                    } else {
-                        Result.failure(workDataOf(KEY_ERROR to "Không thể lưu file model."))
-                    }
+                    // Partial file already reached server length — verify hash & GGUF magic directly
+                    return@withContext finalizeDownloadedFile(partFile, destFile, expectedSha, modelId)
                 }
                 if (!resp.isSuccessful && resp.code != 206) {
-                    return@withContext Result.failure(workDataOf(KEY_ERROR to "HTTP ${resp.code}"))
+                    return@withContext Result.failure(workDataOf(KEY_ERROR to "HTTP ${resp.code}", KEY_MODEL_ID to modelId))
                 }
                 val append = RangeResumeHelper.resolveAppendMode(resp.code, existingBytes)
                 var downloaded = if (append) existingBytes else 0L
-                val body = resp.body ?: return@withContext Result.failure()
+                val body = resp.body ?: return@withContext Result.failure(
+                    workDataOf(KEY_ERROR to "Phản hồi rỗng từ máy chủ.", KEY_MODEL_ID to modelId)
+                )
                 val total = if (totalExpected > 0) totalExpected else (body.contentLength() + downloaded)
 
                 val buffer = ByteArray(64 * 1024)
@@ -77,45 +85,110 @@ class ModelDownloadWorker(
                                 val mbPerSec = (downloaded - existingBytes) / (1024.0 * 1024.0) / elapsedS
                                 setProgress(
                                     workDataOf(
+                                        KEY_MODEL_ID to modelId,
                                         KEY_PROGRESS_PCT to pct,
                                         KEY_DOWNLOADED_BYTES to downloaded,
                                         KEY_SPEED_MBPS to mbPerSec
                                     )
                                 )
+                                runCatching { setForeground(createForegroundInfo(displayName, pct, modelId.hashCode())) }
                             }
                         }
                     }
                 }
             }
 
-            // Fail-closed SHA-256 verification: reject blank or placeholder hashes
-            if (expectedSha.isBlank() || expectedSha.startsWith("0".repeat(32))) {
-                partFile.delete()
-                return@withContext Result.failure(
-                    workDataOf(KEY_ERROR to "Thiếu mã SHA-256 chính thức trong manifest — hãy import thủ công qua USB.")
-                )
-            }
-            val ok = Sha256Verifier.verifyOrQuarantine(partFile, expectedSha)
-            if (!ok) {
-                return@withContext Result.failure(
-                    workDataOf(KEY_ERROR to "Kiểm tra SHA-256 thất bại — file lỗi đã bị xóa.")
-                )
-            }
-            if (destFile.exists()) destFile.delete()
-            if (!partFile.renameTo(destFile)) {
-                return@withContext Result.failure(workDataOf(KEY_ERROR to "Không thể lưu file model."))
-            }
-            Result.success(workDataOf(KEY_DEST_PATH to destFile.absolutePath))
+            finalizeDownloadedFile(partFile, destFile, expectedSha, modelId)
         } catch (e: Exception) {
-            Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Lỗi tải model")))
+            Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Lỗi tải model"), KEY_MODEL_ID to modelId))
+        }
+    }
+
+    private fun finalizeDownloadedFile(
+        partFile: File,
+        destFile: File,
+        expectedSha: String,
+        modelId: String
+    ): Result {
+        // Fail-closed SHA-256 verification: reject blank or placeholder hashes
+        if (expectedSha.isBlank() || expectedSha.startsWith("0".repeat(32))) {
+            partFile.delete()
+            return Result.failure(
+                workDataOf(
+                    KEY_ERROR to "Thiếu mã SHA-256 chính thức trong manifest.",
+                    KEY_MODEL_ID to modelId
+                )
+            )
+        }
+        val ok = Sha256Verifier.verifyOrQuarantine(partFile, expectedSha)
+        if (!ok) {
+            return Result.failure(
+                workDataOf(
+                    KEY_ERROR to "Kiểm tra SHA-256 thất bại — file lỗi đã bị xóa.",
+                    KEY_MODEL_ID to modelId
+                )
+            )
+        }
+        if (destFile.extension.equals("gguf", ignoreCase = true) && !LocalGgufImporter.hasGgufMagic(partFile)) {
+            partFile.delete()
+            return Result.failure(
+                workDataOf(
+                    KEY_ERROR to "File tải về không đúng định dạng GGUF hợp lệ.",
+                    KEY_MODEL_ID to modelId
+                )
+            )
+        }
+        if (destFile.exists()) destFile.delete()
+        if (!partFile.renameTo(destFile)) {
+            return Result.failure(
+                workDataOf(KEY_ERROR to "Không thể lưu file model.", KEY_MODEL_ID to modelId)
+            )
+        }
+        return Result.success(
+            workDataOf(
+                KEY_DEST_PATH to destFile.absolutePath,
+                KEY_MODEL_ID to modelId
+            )
+        )
+    }
+
+    private fun createForegroundInfo(displayName: String, progressPct: Int, notifId: Int): ForegroundInfo {
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Tải xuống Model AI",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Hiển thị tiến trình tải gói model AI về máy"
+            }
+            nm.createNotificationChannel(channel)
+        }
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Đang tải $displayName")
+            .setContentText("Tiến trình: $progressPct%")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progressPct.coerceIn(0, 100), progressPct <= 0)
+            .build()
+
+        val id = (notifId and 0x7FFFFFFF).coerceAtLeast(1001)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(id, notification)
         }
     }
 
     companion object {
+        const val CHANNEL_ID = "localmind_downloads"
         const val KEY_URL = "url"
         const val KEY_DEST_PATH = "dest_path"
         const val KEY_EXPECTED_SHA256 = "expected_sha256"
         const val KEY_TOTAL_BYTES = "total_bytes"
+        const val KEY_MODEL_ID = "model_id"
+        const val KEY_DISPLAY_NAME = "display_name"
         const val KEY_PROGRESS_PCT = "progress_pct"
         const val KEY_DOWNLOADED_BYTES = "downloaded_bytes"
         const val KEY_SPEED_MBPS = "speed_mbps"

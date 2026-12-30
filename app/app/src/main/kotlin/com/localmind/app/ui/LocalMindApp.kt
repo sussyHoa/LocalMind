@@ -42,6 +42,9 @@ fun LocalMindApp(
     onImportDocument: () -> Unit,
     onImportGguf: () -> Unit,
     onDownloadModel: (String) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onActivateInstalledModel: (String) -> Unit,
+    onDeleteInstalledModel: (String) -> Unit,
     onRunBenchmark: () -> Unit
 ) {
     if (!isSupportedDevice) {
@@ -120,6 +123,9 @@ fun LocalMindApp(
                 onSelectSimulatedTier = modelsViewModel::setSimulatedTier,
                 onImportGgufClick = onImportGguf,
                 onDownloadClick = onDownloadModel,
+                onCancelDownloadClick = onCancelDownload,
+                onActivateInstalledClick = onActivateInstalledModel,
+                onDeleteInstalledClick = onDeleteInstalledModel,
                 onThreadsChange = modelsViewModel::setThreads,
                 onCtxChange = modelsViewModel::setContextLength,
                 onRunBenchmark = onRunBenchmark,

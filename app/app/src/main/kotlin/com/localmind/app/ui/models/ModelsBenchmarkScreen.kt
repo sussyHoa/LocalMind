@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -38,12 +39,20 @@ import androidx.compose.ui.unit.dp
 import com.localmind.app.core.DeviceTier
 import com.localmind.app.core.HardwareProfiler
 
+private fun formatModelSize(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1024.0) "%.2f GB".format(mb / 1024.0) else "%.0f MB".format(mb)
+}
+
 @Composable
 fun ModelsBenchmarkScreen(
     state: ModelsBenchmarkUiState,
     onSelectSimulatedTier: (DeviceTier?) -> Unit,
     onImportGgufClick: () -> Unit,
     onDownloadClick: (String) -> Unit,
+    onCancelDownloadClick: (String) -> Unit,
+    onActivateInstalledClick: (String) -> Unit,
+    onDeleteInstalledClick: (String) -> Unit,
     onThreadsChange: (Int) -> Unit,
     onCtxChange: (Int) -> Unit,
     onRunBenchmark: () -> Unit,
@@ -159,17 +168,24 @@ fun ModelsBenchmarkScreen(
 
         items(state.catalog, key = { it.modelId }) { item ->
             val isActive = state.activeModelId == item.modelId
+            val isInstalled = state.installedFiles.containsKey(item.modelId)
+            val downloadState = state.downloads[item.modelId] ?: ModelDownloadState.Idle
+            val sizeLabel = formatModelSize(item.sizeBytes)
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(item.displayName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         if (isActive && state.activeModelShaVerified) {
                             Icon(Icons.Outlined.Verified, contentDescription = "SHA-256 đã xác thực", tint = MaterialTheme.colorScheme.tertiary)
                         }
                     }
                     Text(
-                        text = "${item.quantization} · %.0f MB · Tối thiểu %.1f GB RAM".format(
-                            item.sizeBytes / (1024.0 * 1024.0),
+                        text = "${item.quantization} · $sizeLabel · Tối thiểu %.1f GB RAM".format(
                             item.minRamMb / 1024.0
                         ),
                         style = MaterialTheme.typography.labelSmall,
@@ -179,16 +195,91 @@ fun ModelsBenchmarkScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(item.notes, style = MaterialTheme.typography.bodyMedium)
                     }
-                    Spacer(Modifier.height(8.dp))
-                    if (isActive) {
-                        Text("Đang kích hoạt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    } else if (item.isLocalOnly) {
-                        OutlinedButton(onClick = onImportGgufClick, modifier = Modifier.height(44.dp)) {
-                            Text("Import từ máy (USB)")
+                    Spacer(Modifier.height(10.dp))
+
+                    when {
+                        isActive -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Đang kích hoạt ✓",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                OutlinedButton(
+                                    onClick = { onDeleteInstalledClick(item.modelId) },
+                                    modifier = Modifier.height(40.dp)
+                                ) {
+                                    Text("Xóa")
+                                }
+                            }
                         }
-                    } else {
-                        OutlinedButton(onClick = { onDownloadClick(item.modelId) }, modifier = Modifier.height(44.dp)) {
-                            Text("Tải model (SHA-256)")
+                        downloadState is ModelDownloadState.Downloading -> {
+                            LinearProgressIndicator(
+                                progress = { (downloadState.progressPct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Đang tải: ${downloadState.progressPct}% (%.0f / %.0f MB · %.1f MB/s)".format(
+                                        downloadState.downloadedBytes / (1024.0 * 1024.0),
+                                        (if (downloadState.totalBytes > 0) downloadState.totalBytes else item.sizeBytes) / (1024.0 * 1024.0),
+                                        downloadState.speedMbps
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = { onCancelDownloadClick(item.modelId) },
+                                    modifier = Modifier.height(40.dp)
+                                ) {
+                                    Text("Hủy tải")
+                                }
+                            }
+                        }
+                        isInstalled -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onActivateInstalledClick(item.modelId) },
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Text("Dùng ngay")
+                                }
+                                OutlinedButton(
+                                    onClick = { onDeleteInstalledClick(item.modelId) },
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Text("Xóa")
+                                }
+                            }
+                        }
+                        else -> {
+                            if (downloadState is ModelDownloadState.Failed) {
+                                Text(
+                                    text = "Lỗi tải: ${downloadState.error}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Button(
+                                onClick = { onDownloadClick(item.modelId) },
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Text(
+                                    if (downloadState is ModelDownloadState.Failed) "Tải lại ($sizeLabel)"
+                                    else "Tải xuống ($sizeLabel)"
+                                )
+                            }
                         }
                     }
                 }

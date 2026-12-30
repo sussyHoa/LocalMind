@@ -14,8 +14,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.localmind.app.data.download.ImportResult
@@ -27,6 +29,7 @@ import com.localmind.app.data.parser.PdfDocumentParser
 import com.localmind.app.data.parser.TxtDocumentParser
 import com.localmind.app.ui.LocalMindApp
 import com.localmind.app.ui.knowledge.KnowledgeItemUi
+import com.localmind.app.ui.models.ModelDownloadState
 import com.localmind.app.ui.theme.LocalMindTheme
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -60,6 +63,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         app = application as LocalMindApplication
 
+        observeDownloads()
+
         setContent {
             LocalMindTheme {
                 LocalMindApp(
@@ -79,6 +84,9 @@ class MainActivity : ComponentActivity() {
                         importGgufLauncher.launch(arrayOf("*/*"))
                     },
                     onDownloadModel = { modelId -> enqueueDownload(modelId) },
+                    onCancelDownload = { modelId -> cancelDownload(modelId) },
+                    onActivateInstalledModel = { modelId -> activateInstalledModel(modelId) },
+                    onDeleteInstalledModel = { modelId -> deleteInstalledModel(modelId) },
                     onRunBenchmark = {
                         app.appScope.launch(Dispatchers.IO) {
                             app.modelsViewModel.runBenchmark()
@@ -101,7 +109,7 @@ class MainActivity : ComponentActivity() {
                                 pendingCustomModel = null
                                 app.appScope.launch(Dispatchers.IO) {
                                     val ok = app.modelsViewModel.activateLocalModel(
-                                        modelId = file.name,
+                                        modelId = file.nameWithoutExtension,
                                         filePath = file.absolutePath,
                                         fileSizeBytes = file.length(),
                                         shaVerified = false
@@ -119,6 +127,83 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun observeDownloads() {
+        val modelsDir = File(filesDir, "models").apply { mkdirs() }
+        val handledSuccessIds = mutableSetOf<UUID>()
+
+        lifecycleScope.launch {
+            WorkManager.getInstance(this@MainActivity)
+                .getWorkInfosByTagFlow(DOWNLOAD_WORK_TAG)
+                .collect { infos ->
+                    for (info in infos) {
+                        val modelId = info.tags
+                            .firstOrNull { it.startsWith(MODEL_TAG_PREFIX) }
+                            ?.removePrefix(MODEL_TAG_PREFIX)
+                            ?: info.progress.getString(ModelDownloadWorker.KEY_MODEL_ID)
+                            ?: info.outputData.getString(ModelDownloadWorker.KEY_MODEL_ID)
+                            ?: continue
+
+                        when (info.state) {
+                            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
+                                app.modelsViewModel.updateDownloadState(
+                                    modelId,
+                                    ModelDownloadState.Downloading(
+                                        progressPct = 0,
+                                        downloadedBytes = 0L,
+                                        totalBytes = app.catalogRepo.allModels()
+                                            .firstOrNull { it.modelId == modelId }?.sizeBytes ?: 0L,
+                                        speedMbps = 0.0
+                                    )
+                                )
+                            }
+                            WorkInfo.State.RUNNING -> {
+                                val pct = info.progress.getInt(ModelDownloadWorker.KEY_PROGRESS_PCT, 0)
+                                val downloaded = info.progress.getLong(ModelDownloadWorker.KEY_DOWNLOADED_BYTES, 0L)
+                                val speed = info.progress.getDouble(ModelDownloadWorker.KEY_SPEED_MBPS, 0.0)
+                                val total = app.catalogRepo.allModels()
+                                    .firstOrNull { it.modelId == modelId }?.sizeBytes ?: 0L
+                                app.modelsViewModel.updateDownloadState(
+                                    modelId,
+                                    ModelDownloadState.Downloading(pct, downloaded, total, speed)
+                                )
+                            }
+                            WorkInfo.State.SUCCEEDED -> {
+                                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
+                                if (handledSuccessIds.add(info.id)) {
+                                    withContext(Dispatchers.IO) {
+                                        app.modelsViewModel.refreshInstalledFiles(modelsDir)
+                                        if (!app.llmEngine.isLoaded) {
+                                            val file = File(modelsDir, "$modelId.gguf")
+                                            if (file.exists()) {
+                                                val item = app.catalogRepo.allModels().firstOrNull { it.modelId == modelId }
+                                                val ok = app.modelsViewModel.activateLocalModel(
+                                                    modelId = modelId,
+                                                    filePath = file.absolutePath,
+                                                    fileSizeBytes = file.length(),
+                                                    shaVerified = true
+                                                )
+                                                if (ok) {
+                                                    app.chatViewModel.setActiveModel(item?.displayName ?: modelId, true)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            WorkInfo.State.FAILED -> {
+                                val err = info.outputData.getString(ModelDownloadWorker.KEY_ERROR)
+                                    ?: "Tải model thất bại."
+                                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Failed(err))
+                            }
+                            WorkInfo.State.CANCELLED -> {
+                                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
+                            }
+                        }
+                    }
+                }
         }
     }
 
@@ -241,7 +326,7 @@ class MainActivity : ComponentActivity() {
                 if (!LocalGgufImporter.hasGgufMagic(partFile)) {
                     partFile.delete()
                     withContext(Dispatchers.Main) {
-                        app.chatViewModel.setActiveModel(app.chatViewModel.uiState.value.activeModelLabel, app.llmEngine.isLoaded)
+                        app.modelsViewModel.setStatusMessage("File $safeName không đúng định dạng GGUF.")
                     }
                     return@launch
                 }
@@ -258,15 +343,26 @@ class MainActivity : ComponentActivity() {
                 val importer = LocalGgufImporter(app.catalogRepo)
                 when (val res = importer.verifyImportedFile(destFile)) {
                     is ImportResult.Verified -> {
+                        val canonicalFile = File(modelsDir, "${res.catalogItem.modelId}.gguf")
+                        if (canonicalFile.absolutePath != destFile.absolutePath) {
+                            if (app.llmEngine.activeModelPath == canonicalFile.absolutePath) {
+                                app.llmEngine.unloadModel()
+                            }
+                            if (canonicalFile.exists()) canonicalFile.delete()
+                            destFile.renameTo(canonicalFile)
+                        }
+                        val finalFile = if (canonicalFile.exists()) canonicalFile else destFile
+                        app.modelsViewModel.refreshInstalledFiles(modelsDir)
                         val ok = app.modelsViewModel.activateLocalModel(
                             modelId = res.catalogItem.modelId,
-                            filePath = res.file.absolutePath,
-                            fileSizeBytes = res.file.length(),
+                            filePath = finalFile.absolutePath,
+                            fileSizeBytes = finalFile.length(),
                             shaVerified = true
                         )
                         if (ok) app.chatViewModel.setActiveModel(res.catalogItem.displayName, true)
                     }
                     is ImportResult.UnverifiedCustom -> {
+                        app.modelsViewModel.refreshInstalledFiles(modelsDir)
                         withContext(Dispatchers.Main) {
                             pendingCustomModel = res.file to res.sha256
                         }
@@ -274,13 +370,14 @@ class MainActivity : ComponentActivity() {
                     is ImportResult.Failed -> {
                         withContext(Dispatchers.Main) {
                             app.chatViewModel.setActiveModel(res.reason, false)
+                            app.modelsViewModel.setStatusMessage(res.reason)
                         }
                     }
                 }
             } catch (e: Exception) {
                 partFile.delete()
                 withContext(Dispatchers.Main) {
-                    app.chatViewModel.setActiveModel("Lỗi import: ${e.message}", app.llmEngine.isLoaded)
+                    app.modelsViewModel.setStatusMessage("Lỗi import: ${e.message}")
                 }
             }
         }
@@ -290,16 +387,73 @@ class MainActivity : ComponentActivity() {
         val item = app.catalogRepo.allModels().firstOrNull { it.modelId == modelId } ?: return
         val ext = if (item.role == "embedder") "onnx" else "gguf"
         val dest = File(File(filesDir, "models").apply { mkdirs() }, "${item.modelId}.$ext")
+        app.modelsViewModel.updateDownloadState(
+            modelId,
+            ModelDownloadState.Downloading(0, 0L, item.sizeBytes, 0.0)
+        )
         val req = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+            .addTag(DOWNLOAD_WORK_TAG)
+            .addTag(modelTag(modelId))
             .setInputData(
                 workDataOf(
                     ModelDownloadWorker.KEY_URL to item.downloadUrl,
                     ModelDownloadWorker.KEY_DEST_PATH to dest.absolutePath,
                     ModelDownloadWorker.KEY_EXPECTED_SHA256 to item.sha256,
-                    ModelDownloadWorker.KEY_TOTAL_BYTES to item.sizeBytes
+                    ModelDownloadWorker.KEY_TOTAL_BYTES to item.sizeBytes,
+                    ModelDownloadWorker.KEY_MODEL_ID to item.modelId,
+                    ModelDownloadWorker.KEY_DISPLAY_NAME to item.displayName
                 )
             )
             .build()
         WorkManager.getInstance(this).enqueueUniqueWork(modelId, ExistingWorkPolicy.KEEP, req)
+    }
+
+    private fun cancelDownload(modelId: String) {
+        WorkManager.getInstance(this).cancelUniqueWork(modelId)
+        app.appScope.launch(Dispatchers.IO) {
+            val modelsDir = File(filesDir, "models")
+            File(modelsDir, "$modelId.gguf.part").delete()
+            app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
+            app.modelsViewModel.setStatusMessage("Đã hủy tải $modelId.")
+        }
+    }
+
+    private fun activateInstalledModel(modelId: String) {
+        val modelsDir = File(filesDir, "models")
+        val file = File(modelsDir, "$modelId.gguf")
+        if (!file.exists()) {
+            app.modelsViewModel.refreshInstalledFiles(modelsDir)
+            app.modelsViewModel.setStatusMessage("Không tìm thấy file $modelId.gguf trên máy.")
+            return
+        }
+        val item = app.catalogRepo.allModels().firstOrNull { it.modelId == modelId }
+        app.appScope.launch(Dispatchers.IO) {
+            val ok = app.modelsViewModel.activateLocalModel(
+                modelId = modelId,
+                filePath = file.absolutePath,
+                fileSizeBytes = file.length(),
+                shaVerified = item != null && !item.hasPlaceholderSha
+            )
+            if (ok) {
+                app.chatViewModel.setActiveModel(item?.displayName ?: modelId, true)
+            }
+        }
+    }
+
+    private fun deleteInstalledModel(modelId: String) {
+        val modelsDir = File(filesDir, "models")
+        app.appScope.launch(Dispatchers.IO) {
+            app.modelsViewModel.deleteInstalledModel(
+                modelId = modelId,
+                modelsDir = modelsDir,
+                onUnloaded = { app.chatViewModel.setActiveModel("Chưa nạp model", false) }
+            )
+        }
+    }
+
+    companion object {
+        const val DOWNLOAD_WORK_TAG = "localmind_model_download"
+        const val MODEL_TAG_PREFIX = "model:"
+        fun modelTag(modelId: String): String = "$MODEL_TAG_PREFIX$modelId"
     }
 }

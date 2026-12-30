@@ -25,6 +25,9 @@ ml/data/processed/
 *.pt
 *.pth
 
+# Release staging folders
+release-*/
+
 # IDE / OS
 .vscode/
 .idea/

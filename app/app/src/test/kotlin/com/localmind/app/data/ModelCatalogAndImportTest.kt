@@ -19,9 +19,16 @@ class ModelCatalogAndImportTest {
     val tempDir = TemporaryFolder()
 
     @Test
-    fun catalogRecommendsSelfTrainedV2ForMainstreamAndResolvesSha256() {
+    fun catalogRecommendsSelfTrainedModelsAndAllEntriesHaveValidHttpsAndSha256() {
         val manifestFile = File("src/main/assets/model-manifest.json")
         val repo = ModelCatalogRepository.fromJsonString(manifestFile.readText(Charsets.UTF_8))
+
+        val recEntry = repo.recommendedFor(DeviceTier.ENTRY_4GB)
+        assertEquals("localmind-qwen3-0.6b-rag-v1-q4km", recEntry?.modelId)
+        assertEquals(
+            "17c05c027a83d0c27e90ad069e4cb323404e5475305c28bba1c92994e9b89460",
+            recEntry?.sha256
+        )
 
         val recMain = repo.recommendedFor(DeviceTier.MAINSTREAM_8GB)
         assertEquals("localmind-qwen3-1.7b-rag-v2-q4km", recMain?.modelId)
@@ -30,8 +37,15 @@ class ModelCatalogAndImportTest {
             recMain?.sha256
         )
         assertEquals("localmind-qwen3-1.7b-rag-v2-q4km", repo.findBySha256(recMain!!.sha256)?.modelId)
-        assertEquals("qwen3-0.6b-q4km", repo.recommendedFor(DeviceTier.ENTRY_4GB)?.modelId)
         assertEquals("qwen3-4b-q4km", repo.recommendedFor(DeviceTier.FLAGSHIP_12GB_PLUS)?.modelId)
+
+        assertEquals(4, repo.allModels().size)
+        repo.allModels().forEach { item ->
+            assertTrue("${item.modelId} must not be local-only", !item.isLocalOnly)
+            assertTrue("${item.modelId} must not use placeholder sha", !item.hasPlaceholderSha)
+            assertTrue("${item.modelId} must use https", item.downloadUrl.startsWith("https://"))
+            assertEquals("${item.modelId} sha256 length", 64, item.sha256.length)
+        }
     }
 
     @Test

@@ -1,24 +1,25 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-30T08:30:00Z",
+  "updated_at": "2026-12-30T15:20:00Z",
   "models": [
     {
-      "model_id": "qwen3-0.6b-q4km",
-      "display_name": "Qwen3-0.6B (Phổ thông 4 GB)",
+      "model_id": "localmind-qwen3-0.6b-rag-v1-q4km",
+      "display_name": "LocalMind-0.6B (Gọn nhẹ · Khuyên dùng ★)",
       "role": "llm",
       "tier": 1,
       "quantization": "Q4_K_M",
-      "size_bytes": 462000000,
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "size_bytes": 396710656,
+      "sha256": "17c05c027a83d0c27e90ad069e4cb323404e5475305c28bba1c92994e9b89460",
       "min_ram_mb": 3584,
       "default_ctx": 2048,
       "prompt_template_version": "1.0",
-      "download_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-      "notes": "Gói siêu nhẹ cho máy RAM 4 GB (FTS5-only RAG)."
+      "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/localmind-qwen3-0.6b-rag-v1-q4km.gguf",
+      "base_model_id": "Qwen/Qwen3-0.6B",
+      "notes": "Gói mặc định siêu nhẹ (378 MB, 88.3 tok/s trên PC). Tự huấn luyện RAG VI/EN (F1 54.6%, Citations 64.2%, Lang 99.5%)."
     },
     {
       "model_id": "localmind-qwen3-1.7b-rag-v2-q4km",
-      "display_name": "LocalMind-1.7B v2 (Tự huấn luyện ★)",
+      "display_name": "LocalMind-1.7B v2 (Tự huấn luyện · Nâng cao)",
       "role": "llm",
       "tier": 2,
       "quantization": "Q4_K_M",
@@ -27,24 +28,23 @@
       "min_ram_mb": 5632,
       "default_ctx": 4096,
       "prompt_template_version": "1.0",
-      "download_url": "local://usb-import",
+      "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/localmind-qwen3-1.7b-rag-v2-q4km.gguf",
       "base_model_id": "Qwen/Qwen3-1.7B",
-      "notes": "Model tự huấn luyện trên RTX 4060 (Overall F1 68.1%, Citations 90.9%, Lang 99.5%). Import qua USB/SAF."
+      "notes": "Tùy chọn chất lượng cao (1.03 GB, F1 68.1%, Citations 90.9%, Lang 99.5%, Abstention 51.2%). Hợp máy RAM 6–16 GB."
     },
     {
-      "model_id": "qwen3-1.7b-base-q4km",
-      "display_name": "Qwen3-1.7B Base (Đối chiếu / Rollback)",
+      "model_id": "qwen3-0.6b-q4km",
+      "display_name": "Qwen3-0.6B Base (Bản gốc đối chiếu)",
       "role": "llm",
-      "tier": 2,
+      "tier": 1,
       "quantization": "Q4_K_M",
-      "size_bytes": 1107414688,
-      "sha256": "30f819b405205f277210341110958b38038ac3bcae6391e802eabcd9406d26dd",
-      "min_ram_mb": 5632,
-      "default_ctx": 4096,
+      "size_bytes": 396705472,
+      "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "min_ram_mb": 3584,
+      "default_ctx": 2048,
       "prompt_template_version": "1.0",
-      "download_url": "local://usb-import",
-      "base_model_id": "Qwen/Qwen3-1.7B",
-      "notes": "Bản gốc để so sánh hiệu năng hoặc quay lui."
+      "download_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+      "notes": "Bản gốc tải trực tiếp từ Hugging Face (378 MB) để so sánh hoặc quay lui."
     },
     {
       "model_id": "qwen3-4b-q4km",
@@ -52,27 +52,13 @@
       "role": "llm",
       "tier": 3,
       "quantization": "Q4_K_M",
-      "size_bytes": 2680000000,
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "size_bytes": 2497280256,
+      "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
       "min_ram_mb": 11264,
       "default_ctx": 4096,
       "prompt_template_version": "1.0",
       "download_url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-      "notes": "Chất lượng suy luận tiếng Việt sâu nhất cho flagship như OPPO Find X9."
-    },
-    {
-      "model_id": "multilingual-e5-small-int8-onnx",
-      "display_name": "Multilingual E5 Small (Embedding RAG)",
-      "role": "embedder",
-      "tier": null,
-      "quantization": "INT8",
-      "size_bytes": 120000000,
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
-      "min_ram_mb": 5632,
-      "default_ctx": 512,
-      "prompt_template_version": "1.0",
-      "download_url": "https://huggingface.co/intfloat/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx",
-      "notes": "Tùy chọn cho tìm kiếm ngữ nghĩa song ngữ VI/EN (Tier 2 & 3)."
+      "notes": "Tùy chọn lớn nhất (2.33 GB) từ Hugging Face cho flagship RAM 12–16 GB+ như OPPO Find X9."
     }
   ]
 }

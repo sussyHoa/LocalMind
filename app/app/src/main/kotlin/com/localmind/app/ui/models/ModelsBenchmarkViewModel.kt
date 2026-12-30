@@ -8,6 +8,7 @@ import com.localmind.app.core.MemoryGuard
 import com.localmind.app.data.ModelCatalogItem
 import com.localmind.app.inference.BenchmarkReport
 import com.localmind.app.inference.LlmEngine
+import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -17,10 +18,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
+sealed class ModelDownloadState {
+    data object Idle : ModelDownloadState()
+    data class Downloading(
+        val progressPct: Int,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val speedMbps: Double
+    ) : ModelDownloadState()
+    data class Failed(val error: String) : ModelDownloadState()
+}
+
 data class ModelsBenchmarkUiState(
     val profile: HardwareProfile,
     val catalog: ImmutableList<ModelCatalogItem> = persistentListOf(),
     val installedFiles: Map<String, Long> = emptyMap(),
+    val downloads: Map<String, ModelDownloadState> = emptyMap(),
     val activeModelId: String? = null,
     val activeModelShaVerified: Boolean = false,
     val selectedThreads: Int = 4,
@@ -72,6 +85,45 @@ class ModelsBenchmarkViewModel(
         _uiState.update { it.copy(selectedCtx = ctx) }
     }
 
+    fun setStatusMessage(msg: String?) {
+        _uiState.update { it.copy(statusMessage = msg) }
+    }
+
+    fun refreshInstalledFiles(modelsDir: File) {
+        val found = modelsDir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) && it.length() > 0L }
+            ?.associate { it.nameWithoutExtension to it.length() }
+            ?: emptyMap()
+        _uiState.update { it.copy(installedFiles = found) }
+    }
+
+    fun updateDownloadState(modelId: String, state: ModelDownloadState) {
+        _uiState.update { current ->
+            val next = current.downloads.toMutableMap()
+            if (state is ModelDownloadState.Idle) {
+                next.remove(modelId)
+            } else {
+                next[modelId] = state
+            }
+            current.copy(downloads = next)
+        }
+    }
+
+    fun deleteInstalledModel(modelId: String, modelsDir: File, onUnloaded: () -> Unit = {}) {
+        val wasActive = _uiState.value.activeModelId == modelId
+        if (wasActive) {
+            engine.unloadModel()
+            _uiState.update { it.copy(activeModelId = null, activeModelShaVerified = false) }
+            onUnloaded()
+        }
+        File(modelsDir, "$modelId.gguf").delete()
+        File(modelsDir, "$modelId.gguf.part").delete()
+        refreshInstalledFiles(modelsDir)
+        _uiState.update {
+            it.copy(statusMessage = "Đã xóa file model $modelId khỏi máy.")
+        }
+    }
+
     fun activateLocalModel(modelId: String, filePath: String, fileSizeBytes: Long, shaVerified: Boolean): Boolean {
         val decision = MemoryGuard.evaluateLoad(
             fileSizeBytes = fileSizeBytes,
@@ -80,7 +132,7 @@ class ModelsBenchmarkViewModel(
         )
         return when (decision) {
             is MemoryDecision.SuggestLighterTier -> {
-                _uiState.update { it.copy(statusMessage = "${decision.reason} Hãy chọn model nhẹ hơn (vd: Qwen3-0.6B).") }
+                _uiState.update { it.copy(statusMessage = "${decision.reason} Hãy chọn model nhẹ hơn (vd: LocalMind-0.6B).") }
                 false
             }
             is MemoryDecision.Allowed -> {

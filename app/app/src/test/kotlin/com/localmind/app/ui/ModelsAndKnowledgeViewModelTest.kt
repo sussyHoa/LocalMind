@@ -5,15 +5,22 @@ import com.localmind.app.core.HardwareProfiler
 import com.localmind.app.data.parser.ParseResult
 import com.localmind.app.inference.FakeLlmEngine
 import com.localmind.app.ui.knowledge.KnowledgeViewModel
+import com.localmind.app.ui.models.ModelDownloadState
 import com.localmind.app.ui.models.ModelsBenchmarkViewModel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ModelsAndKnowledgeViewModelTest {
+
+    @get:Rule
+    val tempDir = TemporaryFolder()
 
     @Test
     fun knowledgeViewModelSavesNoteHandlesScannedPdfAndFiltersSearch() = runTest {
@@ -63,5 +70,34 @@ class ModelsAndKnowledgeViewModelTest {
         })
         assertEquals(listOf("embedder", "llm"), events)
         assertFalse(engine.isLoaded)
+    }
+
+    @Test
+    fun modelsViewModelTracksInstalledFilesDownloadStateAndDeletesActiveModel() {
+        val profile = HardwareProfiler.classify(16L * 1024 * 1024 * 1024, listOf("arm64-v8a"), 8)
+        val engine = FakeLlmEngine()
+        val vm = ModelsBenchmarkViewModel(profile, emptyList(), engine, availRamProvider = { 4L * 1024 * 1024 * 1024 })
+        val modelsDir = tempDir.newFolder("models")
+        val gguf = java.io.File(modelsDir, "localmind-qwen3-0.6b-rag-v1-q4km.gguf").apply { writeBytes(ByteArray(128)) }
+        java.io.File(modelsDir, "partial.gguf.part").apply { writeBytes(ByteArray(64)) }
+
+        vm.refreshInstalledFiles(modelsDir)
+        assertEquals(mapOf("localmind-qwen3-0.6b-rag-v1-q4km" to 128L), vm.uiState.value.installedFiles)
+
+        vm.updateDownloadState("localmind-qwen3-0.6b-rag-v1-q4km", ModelDownloadState.Downloading(45, 45L, 100L, 12.5))
+        val dl = vm.uiState.value.downloads["localmind-qwen3-0.6b-rag-v1-q4km"] as? ModelDownloadState.Downloading
+        assertEquals(45, dl?.progressPct)
+
+        vm.updateDownloadState("localmind-qwen3-0.6b-rag-v1-q4km", ModelDownloadState.Idle)
+        assertTrue(vm.uiState.value.downloads.isEmpty())
+
+        assertTrue(vm.activateLocalModel("localmind-qwen3-0.6b-rag-v1-q4km", gguf.absolutePath, gguf.length(), true))
+        var unloadedCalled = false
+        vm.deleteInstalledModel("localmind-qwen3-0.6b-rag-v1-q4km", modelsDir) { unloadedCalled = true }
+        assertTrue(unloadedCalled)
+        assertFalse(engine.isLoaded)
+        assertNull(vm.uiState.value.activeModelId)
+        assertFalse(gguf.exists())
+        assertTrue(vm.uiState.value.installedFiles.isEmpty())
     }
 }
