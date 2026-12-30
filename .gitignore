@@ -13,6 +13,7 @@ build/
 # MLflow & generated ML artifacts
 ml/mlflow.db
 ml/mlartifacts/
+ml/mlruns/
 ml/artifacts/
 ml/data/raw/
 ml/data/processed/
