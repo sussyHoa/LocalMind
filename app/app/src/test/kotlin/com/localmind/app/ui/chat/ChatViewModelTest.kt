@@ -3,7 +3,10 @@ package com.localmind.app.ui.chat
 import com.localmind.app.domain.DocumentChunk
 import com.localmind.app.domain.PromptBuilder
 import com.localmind.app.domain.PromptTemplates
+import com.localmind.app.domain.RagScope
 import com.localmind.app.inference.FakeLlmEngine
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -11,6 +14,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -102,5 +106,72 @@ class ChatViewModelTest {
         assertEquals(null, aiMsg.thinkingText)
         assertEquals("Chưa có tài liệu.", aiMsg.visibleText)
         assertTrue(engine.lastPrompt.contains("TRỐNG"))
+    }
+
+    @Test
+    fun persistenceCallbacksRestoreMessagesAndClearAll() = runTest {
+        val saved = mutableListOf<ChatMessageUi>()
+        var cleared = false
+        val engine = FakeLlmEngine(tokens = listOf("Xin chào bạn!"))
+        engine.loadModel("localmind-0.6b.gguf", 2048, 4)
+        val vm = ChatViewModel(
+            engine = engine,
+            promptBuilder = buildPromptBuilder(),
+            scope = this,
+            streamingBatchMs = 0L,
+            onPersistMessage = { msg, _ -> saved.add(msg) },
+            onClearPersistedMessages = { cleared = true }
+        )
+        vm.sendMessage("Chào")
+        advanceUntilIdle()
+        assertEquals(2, saved.size)
+
+        val citation = ChatCitation(1, "hd.pdf", 3, "Điều 1", "Bảo hành 24 tháng")
+        val encoded = ChatCitationCodec.encode(listOf(citation))
+        val decoded = ChatCitationCodec.decode(encoded)
+        assertEquals(listOf(citation), decoded)
+
+        val vm2 = ChatViewModel(engine = engine, promptBuilder = buildPromptBuilder(), scope = this)
+        vm2.restoreMessages(listOf(saved.first().copy(citations = persistentListOf(citation))))
+        assertEquals(1, vm2.uiState.value.messages.size)
+        assertEquals(1, vm2.uiState.value.messages.first().citations.size)
+
+        vm.clearChat()
+        advanceUntilIdle()
+        assertTrue(cleared)
+        assertTrue(vm.uiState.value.messages.isEmpty())
+    }
+
+    @Test
+    fun stopDuringRetrieveRemovesPlaceholderAndFocusDocumentSetsScope() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val engine = FakeLlmEngine()
+        engine.loadModel("localmind-0.6b.gguf", 2048, 4)
+        val vm = ChatViewModel(
+            engine = engine,
+            promptBuilder = buildPromptBuilder(),
+            scope = this,
+            retrieveChunks = { _, _ ->
+                gate.await()
+                emptyList()
+            }
+        )
+        vm.focusDocument("doc-42", "Hợp đồng thuê")
+        assertEquals(RagScope.SelectedDocs(setOf("doc-42")), vm.uiState.value.ragScope)
+        assertEquals("Hợp đồng thuê", vm.uiState.value.focusedDocumentTitle)
+
+        vm.sendMessage("Đọc giúp tôi")
+        vm.stopGeneration()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isGenerating)
+        // Only the user message remains — empty assistant placeholder was removed
+        assertEquals(1, vm.uiState.value.messages.size)
+        assertTrue(vm.uiState.value.messages.first().isUser)
+
+        vm.clearDocumentFocus()
+        assertEquals(RagScope.All, vm.uiState.value.ragScope)
+        assertNull(vm.uiState.value.focusedDocumentTitle)
     }
 }

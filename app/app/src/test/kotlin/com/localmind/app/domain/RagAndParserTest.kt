@@ -31,6 +31,15 @@ class RagAndParserTest {
     }
 
     @Test
+    fun isDocumentMetaQueryDistinguishesDocumentRequestsFromCasualChat() {
+        assertTrue(FtsQuerySanitizer.isDocumentMetaQuery("tóm tắt ý chính trong tài liệu"))
+        assertTrue(FtsQuerySanitizer.isDocumentMetaQuery("tài liệu vừa tóm tắt tên gì vậy"))
+        assertTrue(FtsQuerySanitizer.isDocumentMetaQuery("summarize this pdf please"))
+        assertFalse(FtsQuerySanitizer.isDocumentMetaQuery("xin chào bạn"))
+        assertFalse(FtsQuerySanitizer.isDocumentMetaQuery("2 + 2 bằng mấy"))
+    }
+
+    @Test
     fun markdownParserPreservesHeadingBreadcrumbs() {
         val md = """
             # Hợp đồng 2026

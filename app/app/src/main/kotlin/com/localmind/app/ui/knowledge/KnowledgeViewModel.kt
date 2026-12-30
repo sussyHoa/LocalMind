@@ -20,7 +20,8 @@ data class KnowledgeItemUi(
     val isNote: Boolean,
     val pageCount: Int,
     val chunkCount: Int,
-    val status: String
+    val status: String,
+    val rawContent: String = ""
 )
 
 data class KnowledgeUiState(
@@ -32,7 +33,8 @@ data class KnowledgeUiState(
 
 class KnowledgeViewModel(
     private val chunker: DocumentChunker = DocumentChunker(),
-    private val onPersistIndexed: suspend (KnowledgeItemUi, List<DocumentChunk>, String) -> Unit = { _, _, _ -> }
+    private val onPersistIndexed: suspend (KnowledgeItemUi, List<DocumentChunk>, String) -> Unit = { _, _, _ -> },
+    private val onDeletePersisted: suspend (String) -> Unit = {}
 ) {
     private val _uiState = MutableStateFlow(KnowledgeUiState())
     val uiState: StateFlow<KnowledgeUiState> = _uiState.asStateFlow()
@@ -41,6 +43,10 @@ class KnowledgeViewModel(
 
     fun setItems(list: List<KnowledgeItemUi>) {
         _uiState.update { it.copy(items = list.toImmutableList()) }
+    }
+
+    fun setIndexing(indexing: Boolean) {
+        _uiState.update { it.copy(isIndexing = indexing) }
     }
 
     fun updateSearch(query: String) {
@@ -66,7 +72,8 @@ class KnowledgeViewModel(
                     isNote = true,
                     pageCount = 1,
                     chunkCount = result.chunks.size,
-                    status = "Đã lập chỉ mục"
+                    status = "Sẵn sàng",
+                    rawContent = body
                 )
                 onPersistIndexed(item, result.chunks, body)
                 val updated = _uiState.value.items.filterNot { it.documentId == docId } + item
@@ -74,7 +81,7 @@ class KnowledgeViewModel(
                     it.copy(
                         items = updated.toImmutableList(),
                         isIndexing = false,
-                        statusMessage = "Đã lưu ghi chú (${result.chunks.size} đoạn)."
+                        statusMessage = if (existingId != null) "Đã cập nhật ghi chú." else "Đã lưu ghi chú."
                     )
                 }
             }
@@ -92,11 +99,30 @@ class KnowledgeViewModel(
         return result
     }
 
+    suspend fun deleteDocument(documentId: String) {
+        onDeletePersisted(documentId)
+        _uiState.update { st ->
+            st.copy(
+                items = st.items.filterNot { it.documentId == documentId }.toImmutableList(),
+                statusMessage = "Đã xóa tài liệu."
+            )
+        }
+    }
+
     fun reportScannedPdfNotice(fileName: String) {
         _uiState.update {
             it.copy(
                 isIndexing = false,
-                statusMessage = "$fileName không có lớp văn bản (PDF dạng ảnh scan). OCR chưa nằm trong bản v1."
+                statusMessage = "$fileName là PDF dạng ảnh (không có văn bản để đọc). Chưa hỗ trợ OCR."
+            )
+        }
+    }
+
+    fun reportError(message: String) {
+        _uiState.update {
+            it.copy(
+                isIndexing = false,
+                statusMessage = message
             )
         }
     }
@@ -105,7 +131,9 @@ class KnowledgeViewModel(
         val q = _uiState.value.searchQuery.trim().lowercase()
         return if (q.isEmpty()) _uiState.value.items
         else _uiState.value.items.filter {
-            it.title.lowercase().contains(q) || it.sourceName.lowercase().contains(q)
+            it.title.lowercase().contains(q) ||
+                it.sourceName.lowercase().contains(q) ||
+                it.rawContent.lowercase().contains(q)
         }
     }
 }

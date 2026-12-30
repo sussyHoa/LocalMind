@@ -26,6 +26,7 @@ sealed class ModelDownloadState {
         val totalBytes: Long,
         val speedMbps: Double
     ) : ModelDownloadState()
+    data object Verifying : ModelDownloadState()
     data class Failed(val error: String) : ModelDownloadState()
 }
 
@@ -36,8 +37,13 @@ data class ModelsBenchmarkUiState(
     val downloads: Map<String, ModelDownloadState> = emptyMap(),
     val activeModelId: String? = null,
     val activeModelShaVerified: Boolean = false,
+    val isLoadingModel: Boolean = false,
     val selectedThreads: Int = 4,
     val selectedCtx: Int = 4096,
+    val loadedThreads: Int = 4,
+    val loadedCtx: Int = 4096,
+    val showTechMetrics: Boolean = false,
+    val pendingCustomModel: Pair<File, String>? = null,
     val lastBenchmark: BenchmarkReport? = null,
     val isBenchmarking: Boolean = false,
     val statusMessage: String? = null
@@ -54,7 +60,9 @@ class ModelsBenchmarkViewModel(
             profile = initialProfile,
             catalog = catalogItems.toImmutableList(),
             selectedThreads = initialProfile.recommendedThreads,
-            selectedCtx = initialProfile.defaultContextLength
+            selectedCtx = initialProfile.defaultContextLength,
+            loadedThreads = initialProfile.recommendedThreads,
+            loadedCtx = initialProfile.defaultContextLength
         )
     )
     val uiState: StateFlow<ModelsBenchmarkUiState> = _uiState.asStateFlow()
@@ -83,6 +91,18 @@ class ModelsBenchmarkViewModel(
 
     fun setContextLength(ctx: Int) {
         _uiState.update { it.copy(selectedCtx = ctx) }
+    }
+
+    fun setShowTechMetrics(show: Boolean) {
+        _uiState.update { it.copy(showTechMetrics = show) }
+    }
+
+    fun setPendingCustomModel(pair: Pair<File, String>?) {
+        _uiState.update { it.copy(pendingCustomModel = pair) }
+    }
+
+    fun setLoadingModel(loading: Boolean) {
+        _uiState.update { it.copy(isLoadingModel = loading) }
     }
 
     fun setStatusMessage(msg: String?) {
@@ -120,30 +140,40 @@ class ModelsBenchmarkViewModel(
         File(modelsDir, "$modelId.gguf.part").delete()
         refreshInstalledFiles(modelsDir)
         _uiState.update {
-            it.copy(statusMessage = "Đã xóa file model $modelId khỏi máy.")
+            it.copy(statusMessage = "Đã xóa gói AI khỏi máy.")
         }
     }
 
     fun activateLocalModel(modelId: String, filePath: String, fileSizeBytes: Long, shaVerified: Boolean): Boolean {
+        if (_uiState.value.isLoadingModel) return false
+        val requestedCtx = _uiState.value.selectedCtx
+        val requestedThreads = _uiState.value.selectedThreads
         val decision = MemoryGuard.evaluateLoad(
             fileSizeBytes = fileSizeBytes,
             availRamBytes = availRamProvider(),
-            requestedCtx = _uiState.value.selectedCtx
+            requestedCtx = requestedCtx
         )
         return when (decision) {
             is MemoryDecision.SuggestLighterTier -> {
-                _uiState.update { it.copy(statusMessage = "${decision.reason} Hãy chọn model nhẹ hơn (vd: LocalMind-0.6B).") }
+                _uiState.update { it.copy(statusMessage = "${decision.reason} Hãy chọn gói nhẹ hơn (LocalMind Gọn nhẹ 378 MB).") }
                 false
             }
             is MemoryDecision.Allowed -> {
-                val ok = engine.loadModel(filePath, nCtx = decision.nCtx, nThreads = _uiState.value.selectedThreads)
+                _uiState.update { it.copy(isLoadingModel = true) }
+                val ok = try {
+                    engine.loadModel(filePath, nCtx = decision.nCtx, nThreads = requestedThreads)
+                } finally {
+                    _uiState.update { it.copy(isLoadingModel = false) }
+                }
                 _uiState.update {
                     it.copy(
                         activeModelId = if (ok) modelId else it.activeModelId,
                         activeModelShaVerified = ok && shaVerified,
-                        selectedCtx = decision.nCtx,
-                        statusMessage = if (ok) "Đã nạp $modelId (n_ctx=${decision.nCtx}, SHA-256: ${if (shaVerified) "Đã xác thực" else "Tùy chỉnh"})."
-                        else "Không thể nạp file model."
+                        selectedCtx = if (ok) decision.nCtx else it.selectedCtx,
+                        loadedCtx = if (ok) decision.nCtx else it.loadedCtx,
+                        loadedThreads = if (ok) requestedThreads else it.loadedThreads,
+                        statusMessage = if (ok) "Trợ lý AI đã sẵn sàng dùng offline."
+                        else "Không thể khởi động file model."
                     )
                 }
                 ok
@@ -151,7 +181,27 @@ class ModelsBenchmarkViewModel(
         }
     }
 
-    fun runBenchmark(): BenchmarkReport? {
+    fun reloadActiveModel(modelsDir: File, onActivated: (String, Boolean) -> Unit = { _, _ -> }): Boolean {
+        val activeId = _uiState.value.activeModelId ?: return false
+        val file = File(modelsDir, "$activeId.gguf")
+        if (!file.exists()) {
+            _uiState.update { it.copy(statusMessage = "Không tìm thấy file model trên máy.") }
+            return false
+        }
+        val shaVerified = _uiState.value.activeModelShaVerified
+        val ok = activateLocalModel(activeId, file.absolutePath, file.length(), shaVerified)
+        if (ok) {
+            val label = _uiState.value.catalog.firstOrNull { it.modelId == activeId }?.displayName ?: activeId
+            onActivated(label, true)
+        }
+        return ok
+    }
+
+    fun runBenchmark(isChatGenerating: Boolean = false): BenchmarkReport? {
+        if (isChatGenerating) {
+            _uiState.update { it.copy(statusMessage = "Hãy chờ AI trả lời xong trước khi đo hiệu năng.") }
+            return null
+        }
         if (!engine.isLoaded) {
             _uiState.update { it.copy(statusMessage = "Chưa nạp model để benchmark.") }
             return null
@@ -188,13 +238,17 @@ class ModelsBenchmarkViewModel(
         unloadLlm: () -> Unit,
         onLlmUnloaded: () -> Unit = {}
     ) {
-        // Release embedder first on any memory warning or UI_HIDDEN (20)
         releaseEmbedder()
-        // Only unload LLM on TRIM_MEMORY_RUNNING_CRITICAL (15) or TRIM_MEMORY_COMPLETE (80) — NEVER on UI_HIDDEN (20)!
         if (level == 15 || level == 80) {
             unloadLlm()
             onLlmUnloaded()
-            _uiState.update { it.copy(activeModelId = null, statusMessage = "Hệ thống thiếu RAM — đã giải phóng model tạm thời.") }
+            _uiState.update {
+                it.copy(
+                    activeModelId = null,
+                    activeModelShaVerified = false,
+                    statusMessage = "Hệ thống thiếu RAM — đã tạm giải phóng trợ lý AI."
+                )
+            }
         }
     }
 }

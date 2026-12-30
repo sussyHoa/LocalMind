@@ -37,6 +37,26 @@ class ModelsAndKnowledgeViewModelTest {
 
         vm.reportScannedPdfNotice("scan_doc.pdf")
         assertTrue(vm.uiState.value.statusMessage?.contains("OCR") == true)
+
+        vm.reportError("Lỗi đọc file")
+        assertEquals("Lỗi đọc file", vm.uiState.value.statusMessage)
+    }
+
+    @Test
+    fun knowledgeViewModelEditsAndDeletesNotes() = runTest {
+        val deleted = mutableListOf<String>()
+        val vm = KnowledgeViewModel(onDeletePersisted = { deleted.add(it) })
+        vm.saveMarkdownNote("Nháp 1", "Nội dung ban đầu")
+        val id = vm.uiState.value.items.first().documentId
+
+        vm.saveMarkdownNote("Bản sửa", "Nội dung mới", existingId = id)
+        assertEquals(1, vm.uiState.value.items.size)
+        assertEquals("Bản sửa", vm.uiState.value.items.first().title)
+        assertEquals("Nội dung mới", vm.uiState.value.items.first().rawContent)
+
+        vm.deleteDocument(id)
+        assertEquals(listOf(id), deleted)
+        assertTrue(vm.uiState.value.items.isEmpty())
     }
 
     @Test
@@ -111,5 +131,36 @@ class ModelsAndKnowledgeViewModelTest {
         val mid = formatDownloadProgress(42, 160L * 1024 * 1024, 380L * 1024 * 1024, 8.4)
         assertTrue("Expected 42% in: $mid", mid.contains("42%"))
         assertEquals("Đang tải: 42% (160 / 380 MB · 8.4 MB/s)", mid)
+    }
+
+    @Test
+    fun modelsViewModelTracksLoadedConfigGuardsBenchmarkAndResetsShaOnTrim() {
+        val profile = HardwareProfiler.classify(16L * 1024 * 1024 * 1024, listOf("arm64-v8a"), 8)
+        val engine = FakeLlmEngine()
+        val vm = ModelsBenchmarkViewModel(profile, emptyList(), engine, availRamProvider = { 4L * 1024 * 1024 * 1024 })
+
+        vm.setContextLength(2048)
+        vm.setThreads(4)
+        assertTrue(vm.activateLocalModel("m1", "/models/m1.gguf", 400L * 1024 * 1024, true))
+        assertEquals(2048, vm.uiState.value.loadedCtx)
+        assertEquals(4, vm.uiState.value.loadedThreads)
+        assertTrue(vm.uiState.value.activeModelShaVerified)
+
+        // Changing UI slider updates selectedCtx/Threads but NOT loadedCtx until reload
+        vm.setContextLength(4096)
+        assertEquals(2048, vm.uiState.value.loadedCtx)
+
+        // Benchmark refused while chat is generating
+        assertNull(vm.runBenchmark(isChatGenerating = true))
+        assertTrue(vm.uiState.value.statusMessage?.contains("chờ AI") == true)
+
+        // Trim memory resets activeModelShaVerified too
+        vm.handleTrimMemory(level = 15, releaseEmbedder = {}, unloadLlm = { engine.unloadModel() })
+        assertNull(vm.uiState.value.activeModelId)
+        assertFalse(vm.uiState.value.activeModelShaVerified)
+
+        // Verifying state stored cleanly
+        vm.updateDownloadState("m1", ModelDownloadState.Verifying)
+        assertEquals(ModelDownloadState.Verifying, vm.uiState.value.downloads["m1"])
     }
 }

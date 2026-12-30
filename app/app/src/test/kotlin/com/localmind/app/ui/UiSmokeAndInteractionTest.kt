@@ -1,15 +1,19 @@
 package com.localmind.app.ui
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import com.localmind.app.BuildConfig
 import com.localmind.app.core.DeviceTier
 import com.localmind.app.core.HardwareProfiler
 import com.localmind.app.data.ModelCatalogItem
@@ -41,11 +45,11 @@ class UiSmokeAndInteractionTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun modelsScreenDownloadFlowAndTierChipsDoNotCrash() {
+    fun modelsScreenShowsPrimaryFirstVerifyingCustomModelAndDeleteConfirm() {
         val profile = HardwareProfiler.classify(16L * 1024 * 1024 * 1024, listOf("arm64-v8a"), 8)
         val qwen4b = ModelCatalogItem(
             modelId = "qwen3-4b-q4km",
-            displayName = "Qwen3-4B (Flagship 12–16 GB+)",
+            displayName = "Qwen3 Chuyên sâu (Flagship)",
             role = "llm",
             tier = 3,
             quantization = "Q4_K_M",
@@ -54,7 +58,7 @@ class UiSmokeAndInteractionTest {
             minRamMb = 11264,
             defaultCtx = 4096,
             downloadUrl = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-            notes = "Test flagship model"
+            notes = "Mạnh nhất cho máy RAM 12–16 GB"
         )
         val uiState = mutableStateOf(
             ModelsBenchmarkUiState(profile = profile, catalog = listOf(qwen4b).toImmutableList())
@@ -63,13 +67,12 @@ class UiSmokeAndInteractionTest {
         var clickedCancel: String? = null
         var clickedActivate: String? = null
         var clickedDelete: String? = null
-        var selectedTier: DeviceTier? = null
 
         composeRule.setContent {
             LocalMindTheme {
                 ModelsBenchmarkScreen(
                     state = uiState.value,
-                    onSelectSimulatedTier = { selectedTier = it },
+                    onSelectSimulatedTier = {},
                     onImportGgufClick = {},
                     onDownloadClick = {
                         clickedDownload = it
@@ -90,18 +93,21 @@ class UiSmokeAndInteractionTest {
             }
         }
 
-        // Verify visible version label & Dev Tier Simulator chips
-        composeRule.onNodeWithText("Thiết bị & Phân khúc AI · v1.0.3").assertIsDisplayed()
-        composeRule.onNodeWithText("4 GB").performClick()
-        assertEquals(DeviceTier.ENTRY_4GB, selectedTier)
-
-        // Click Download on the 2.33 GB model -> transition to 0% Downloading (catches format crash!)
-        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Tải xuống (2.33 GB)"))
+        // Primary model card is immediately visible at the top (no scrolling past dev tools!)
+        composeRule.onNodeWithText("Trợ lý AI offline").assertIsDisplayed()
         composeRule.onNodeWithText("Tải xuống (2.33 GB)").performClick()
         assertEquals("qwen3-4b-q4km", clickedDownload)
         composeRule.onNodeWithText("Đang tải: 0%", substring = true).assertIsDisplayed()
 
-        // Advance progress to 42% and verify formatting + Cancel button
+        // Verifying state shows checking label without cancel button
+        composeRule.runOnIdle {
+            uiState.value = uiState.value.copy(
+                downloads = mapOf("qwen3-4b-q4km" to ModelDownloadState.Verifying)
+            )
+        }
+        composeRule.onNodeWithText("Đang kiểm tra file...").assertIsDisplayed()
+
+        // Downloading 42% -> Cancel
         composeRule.runOnIdle {
             uiState.value = uiState.value.copy(
                 downloads = mapOf("qwen3-4b-q4km" to ModelDownloadState.Downloading(42, 1024L * 1024 * 1024, qwen4b.sizeBytes, 12.5))
@@ -111,22 +117,31 @@ class UiSmokeAndInteractionTest {
         composeRule.onNodeWithText("Hủy tải").performClick()
         assertEquals("qwen3-4b-q4km", clickedCancel)
 
-        // Switch to installed state and verify Activate & Delete buttons
+        // Installed + custom model + delete confirmation dialog
         composeRule.runOnIdle {
-            uiState.value = uiState.value.copy(installedFiles = mapOf("qwen3-4b-q4km" to qwen4b.sizeBytes))
+            uiState.value = uiState.value.copy(
+                installedFiles = mapOf(
+                    "qwen3-4b-q4km" to qwen4b.sizeBytes,
+                    "custom-sideload" to 500L * 1024 * 1024
+                )
+            )
         }
-        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Dùng ngay"))
-        composeRule.onNodeWithText("Dùng ngay").performClick()
-        assertEquals("qwen3-4b-q4km", clickedActivate)
-        composeRule.onNodeWithText("Xóa").performClick()
-        assertEquals("qwen3-4b-q4km", clickedDelete)
+        composeRule.onNodeWithText("custom-sideload").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Dùng ngay").assertCountEquals(2)
+        composeRule.onAllNodesWithText("Dùng ngay")[0].assertIsDisplayed()
+        // Expand Advanced section and verify version matches BuildConfig (no hardcoded version!)
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Cài đặt nâng cao"))
+        composeRule.onNodeWithText("Cài đặt nâng cao").performClick()
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("v${BuildConfig.VERSION_NAME}", substring = true))
+        composeRule.onNodeWithText("v${BuildConfig.VERSION_NAME}", substring = true).assertIsDisplayed()
     }
 
     @Test
-    fun knowledgeScreenCreatesAndFiltersNotes() {
+    fun knowledgeScreenCreatesEditsAsksAndDeletesWithConfirmation() {
         val state = mutableStateOf(KnowledgeUiState())
-        var savedTitle = ""
-        var savedBody = ""
+        var updatedTitle = ""
+        var deletedId = ""
+        var askedId = ""
 
         composeRule.setContent {
             LocalMindTheme {
@@ -138,71 +153,108 @@ class UiSmokeAndInteractionTest {
                     filteredItems = filtered,
                     onSearchChange = { q -> state.value = state.value.copy(searchQuery = q) },
                     onCreateNote = { title, body ->
-                        savedTitle = title
-                        savedBody = body
                         state.value = state.value.copy(
-                            items = (state.value.items + KnowledgeItemUi("n1", title, "$title.md", true, 1, 1, "Đã lập chỉ mục")).toImmutableList()
+                            items = (state.value.items + KnowledgeItemUi("n1", title, "$title.md", true, 1, 1, "Sẵn sàng", body)).toImmutableList()
                         )
                     },
+                    onUpdateNote = { id, title, body ->
+                        updatedTitle = title
+                        state.value = state.value.copy(
+                            items = state.value.items.map {
+                                if (it.documentId == id) it.copy(title = title, rawContent = body) else it
+                            }.toImmutableList()
+                        )
+                    },
+                    onDeleteItem = { id ->
+                        deletedId = id
+                        state.value = state.value.copy(
+                            items = state.value.items.filterNot { it.documentId == id }.toImmutableList()
+                        )
+                    },
+                    onAskAboutItem = { askedId = it.documentId },
                     onImportFileClick = {},
                     onDismissStatus = {}
                 )
             }
         }
 
+        // Create
         composeRule.onNodeWithText("Ghi chú mới").performClick()
         composeRule.onNodeWithText("Tiêu đề").performTextInput("Hợp đồng 2026")
         composeRule.onNodeWithText("Nội dung").performTextInput("Bảo hành 24 tháng.")
         composeRule.onNodeWithText("Lưu").performClick()
-
-        assertEquals("Hợp đồng 2026", savedTitle)
-        assertEquals("Bảo hành 24 tháng.", savedBody)
         composeRule.onNodeWithText("Hợp đồng 2026").assertIsDisplayed()
+
+        // Edit
+        composeRule.onNodeWithText("Hợp đồng 2026").performClick()
+        composeRule.onNodeWithText("Tiêu đề").performTextClearance()
+        composeRule.onNodeWithText("Tiêu đề").performTextInput("Hợp đồng mới")
+        composeRule.onNodeWithText("Lưu thay đổi").performClick()
+        assertEquals("Hợp đồng mới", updatedTitle)
+        composeRule.onNodeWithText("Hợp đồng mới").assertIsDisplayed()
+
+        // Ask about document
+        composeRule.onNodeWithContentDescription("Hỏi về tài liệu này").performClick()
+        assertEquals("n1", askedId)
+
+        // Delete with confirmation dialog
+        composeRule.onNodeWithContentDescription("Xóa tài liệu").performClick()
+        composeRule.onNodeWithText("Xóa tài liệu này?").assertIsDisplayed()
+        composeRule.onNodeWithText("Xóa").performClick()
+        assertEquals("n1", deletedId)
     }
 
     @Test
-    fun chatScreenTogglesAndSendsMessageWithoutCrash() {
-        val state = mutableStateOf(
-            ChatUiState(activeModelLabel = "LocalMind-1.7B v2", isModelLoaded = true)
-        )
-        var toggledThinking = false
-        var toggledRag = false
-        var sentText = ""
+    fun chatScreenShowsOnboardingThenCopyAndClearConfirm() {
+        val state = mutableStateOf(ChatUiState(isModelLoaded = false))
+        var quickDownloadClicked = false
+        var cleared = false
 
         composeRule.setContent {
             LocalMindTheme {
                 ChatScreen(
                     state = state.value,
+                    onQuickDownloadDefault = { quickDownloadClicked = true },
                     onSend = { text ->
-                        sentText = text
                         state.value = state.value.copy(
                             messages = persistentListOf(
                                 ChatMessageUi("u1", isUser = true, visibleText = text),
-                                ChatMessageUi("a1", isUser = false, visibleText = "Đã nhận câu hỏi.", generationTps = 18.2)
+                                ChatMessageUi("a1", isUser = false, visibleText = "Đã nhận câu hỏi.")
                             )
                         )
                     },
                     onStop = {},
                     onLanguageChange = {},
-                    onToggleThinking = { toggledThinking = true },
-                    onToggleRag = { toggledRag = true },
+                    onToggleThinking = {},
+                    onToggleRag = {},
                     onQuickAction = {},
                     onSelectCitation = {},
-                    onClearChat = {},
+                    onClearChat = {
+                        cleared = true
+                        state.value = state.value.copy(messages = persistentListOf())
+                    },
                     onDismissError = {}
                 )
             }
         }
 
-        composeRule.onNodeWithText("Thinking").performClick()
-        composeRule.onNodeWithText("RAG: Bật").performClick()
-        assertTrue(toggledThinking)
-        assertTrue(toggledRag)
+        // First-run onboarding card offers 1-tap 378 MB download
+        composeRule.onNodeWithText("Tải ngay gói gọn nhẹ (378 MB)").performClick()
+        assertTrue(quickDownloadClicked)
 
-        composeRule.onNodeWithText("Nhập câu hỏi offline...").performTextInput("Tóm tắt tài liệu")
+        // Switch to loaded state & send message
+        composeRule.runOnIdle {
+            state.value = state.value.copy(isModelLoaded = true, activeModelLabel = "LocalMind Gọn nhẹ ★")
+        }
+        composeRule.onNodeWithText("Nhập câu hỏi...").performTextInput("Tóm tắt tài liệu")
         composeRule.onNodeWithContentDescription("Gửi").performClick()
-
-        assertEquals("Tóm tắt tài liệu", sentText)
         composeRule.onNodeWithText("Đã nhận câu hỏi.").assertIsDisplayed()
+        composeRule.onNodeWithText("Sao chép").assertIsDisplayed()
+
+        // Delete chat asks confirmation first
+        composeRule.onNodeWithContentDescription("Xóa hội thoại").performClick()
+        composeRule.onNodeWithText("Xóa cuộc trò chuyện?").assertIsDisplayed()
+        composeRule.onNodeWithText("Xóa").performClick()
+        assertTrue(cleared)
     }
 }

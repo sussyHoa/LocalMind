@@ -3,7 +3,6 @@ package com.localmind.app.ui.chat
 import com.localmind.app.domain.ChatPromptMessage
 import com.localmind.app.domain.DocumentChunk
 import com.localmind.app.domain.PromptBuilder
-import com.localmind.app.domain.PromptTemplates
 import com.localmind.app.domain.RagScope
 import com.localmind.app.domain.ThinkingCitationParser
 import com.localmind.app.inference.GenerationEvent
@@ -25,7 +24,9 @@ class ChatViewModel(
     private val retrieveChunks: suspend (query: String, ragScope: RagScope) -> List<DocumentChunk> = { _, _ -> emptyList() },
     private val hasDocuments: suspend () -> Boolean = { true },
     private val ramProvider: () -> Double = { 0.0 },
-    private val streamingBatchMs: Long = 40L
+    private val streamingBatchMs: Long = 40L,
+    private val onPersistMessage: suspend (ChatMessageUi, Long) -> Unit = { _, _ -> },
+    private val onClearPersistedMessages: suspend () -> Unit = {}
 ) {
     private val _uiState = MutableStateFlow(ChatUiState(isModelLoaded = engine.isLoaded))
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -40,8 +41,22 @@ class ChatViewModel(
         maxContextCharsProvider = provider
     }
 
+    fun restoreMessages(saved: List<ChatMessageUi>) {
+        if (saved.isEmpty()) return
+        _uiState.update { st ->
+            if (st.messages.isEmpty()) st.copy(messages = saved.toImmutableList()) else st
+        }
+    }
+
     fun setActiveModel(label: String, isLoaded: Boolean) {
-        _uiState.update { it.copy(activeModelLabel = label, isModelLoaded = isLoaded, ramUsageMb = ramProvider()) }
+        _uiState.update {
+            it.copy(
+                activeModelLabel = label,
+                isModelLoaded = isLoaded,
+                ramUsageMb = ramProvider(),
+                errorBanner = if (isLoaded) null else it.errorBanner
+            )
+        }
     }
 
     fun setLanguage(lang: String) {
@@ -53,11 +68,34 @@ class ChatViewModel(
     }
 
     fun toggleRag() {
-        _uiState.update { it.copy(ragEnabled = !it.ragEnabled) }
+        _uiState.update {
+            val nextRag = !it.ragEnabled
+            it.copy(
+                ragEnabled = nextRag,
+                ragScope = if (nextRag) it.ragScope else RagScope.All,
+                focusedDocumentTitle = if (nextRag) it.focusedDocumentTitle else null
+            )
+        }
     }
 
     fun setRagScope(ragScope: RagScope) {
         _uiState.update { it.copy(ragScope = ragScope) }
+    }
+
+    fun focusDocument(documentId: String, title: String) {
+        _uiState.update {
+            it.copy(
+                ragEnabled = true,
+                ragScope = RagScope.SelectedDocs(setOf(documentId)),
+                focusedDocumentTitle = title
+            )
+        }
+    }
+
+    fun clearDocumentFocus() {
+        _uiState.update {
+            it.copy(ragScope = RagScope.All, focusedDocumentTitle = null)
+        }
     }
 
     fun selectCitation(citation: ChatCitation?) {
@@ -74,6 +112,7 @@ class ChatViewModel(
         scope.launch {
             prev?.join()
             engine.clearContext()
+            runCatching { onClearPersistedMessages() }
             _uiState.update { it.copy(messages = emptyList<ChatMessageUi>().toImmutableList()) }
         }
     }
@@ -93,11 +132,12 @@ class ChatViewModel(
         val query = rawQuery.trim()
         if (query.isEmpty() || _uiState.value.isGenerating) return
         if (!engine.isLoaded) {
-            _uiState.update { it.copy(errorBanner = "Chưa nạp model AI. Hãy vào tab Model để chọn hoặc import file .gguf.") }
+            _uiState.update { it.copy(errorBanner = "Chưa có trợ lý AI đang hoạt động. Hãy tải gói gọn nhẹ (378 MB) ở ngay bên dưới.") }
             return
         }
 
         val current = _uiState.value
+        val nowMs = System.currentTimeMillis()
         val userMsg = ChatMessageUi(id = UUID.randomUUID().toString(), isUser = true, visibleText = query)
         val assistantId = UUID.randomUUID().toString()
         val placeholder = ChatMessageUi(id = assistantId, isUser = false, visibleText = "")
@@ -117,6 +157,8 @@ class ChatViewModel(
 
         stopRequested = false
         activeGenJob = scope.launch {
+            runCatching { onPersistMessage(userMsg, nowMs) }
+
             val chunks = if (current.ragEnabled) {
                 try {
                     retrieveChunks(query, current.ragScope)
@@ -127,7 +169,13 @@ class ChatViewModel(
             } else emptyList()
 
             if (stopRequested) {
-                _uiState.update { it.copy(isGenerating = false) }
+                // Remove empty placeholder so bubble never stays stuck on "Đang suy nghĩ..."
+                _uiState.update { st ->
+                    st.copy(
+                        messages = st.messages.filterNot { it.id == assistantId }.toImmutableList(),
+                        isGenerating = false
+                    )
+                }
                 return@launch
             }
 
@@ -148,10 +196,10 @@ class ChatViewModel(
             val buffer = StringBuilder()
             var lastUiPush = 0L
 
-            fun pushUpdate(
+            fun buildAssistantMsg(
                 finalMetrics: Pair<Double, Long>? = null,
                 cancelled: Boolean = false
-            ) {
+            ): ChatMessageUi {
                 val parsed = ThinkingCitationParser.parse(buffer.toString(), chunks.size)
                 val effectiveVisible = if (!current.thinkingEnabled && parsed.visibleText.isBlank() && !parsed.thinkingText.isNullOrBlank()) {
                     parsed.thinkingText
@@ -171,16 +219,29 @@ class ChatViewModel(
                     }
                 }.toImmutableList()
 
+                return ChatMessageUi(
+                    id = assistantId,
+                    isUser = false,
+                    visibleText = effectiveVisible,
+                    thinkingText = effectiveThinking,
+                    citations = citations,
+                    generationTps = finalMetrics?.first,
+                    ttftMs = finalMetrics?.second,
+                    wasCancelled = cancelled
+                )
+            }
+
+            fun pushUpdate(
+                finalMetrics: Pair<Double, Long>? = null,
+                cancelled: Boolean = false
+            ): ChatMessageUi {
+                val nextMsg = buildAssistantMsg(finalMetrics, cancelled)
                 _uiState.update { st ->
                     val updatedMsgs = st.messages.map { m ->
                         if (m.id == assistantId) {
-                            m.copy(
-                                visibleText = effectiveVisible,
-                                thinkingText = effectiveThinking,
-                                citations = citations,
+                            nextMsg.copy(
                                 generationTps = finalMetrics?.first ?: m.generationTps,
-                                ttftMs = finalMetrics?.second ?: m.ttftMs,
-                                wasCancelled = cancelled
+                                ttftMs = finalMetrics?.second ?: m.ttftMs
                             )
                         } else m
                     }.toImmutableList()
@@ -191,6 +252,7 @@ class ChatViewModel(
                         ramUsageMb = ramProvider()
                     )
                 }
+                return nextMsg
             }
 
             try {
@@ -205,11 +267,23 @@ class ChatViewModel(
                             }
                         }
                         is GenerationEvent.Done -> {
-                            pushUpdate(finalMetrics = event.metrics.generationTps to event.metrics.ttftMs, cancelled = false)
+                            val finalMsg = pushUpdate(
+                                finalMetrics = event.metrics.generationTps to event.metrics.ttftMs,
+                                cancelled = false
+                            )
+                            if (finalMsg.visibleText.isNotBlank()) {
+                                runCatching { onPersistMessage(finalMsg, nowMs + 1L) }
+                            }
                             _uiState.update { it.copy(isGenerating = false) }
                         }
                         is GenerationEvent.Cancelled -> {
-                            pushUpdate(finalMetrics = event.metrics.generationTps to event.metrics.ttftMs, cancelled = true)
+                            val finalMsg = pushUpdate(
+                                finalMetrics = event.metrics.generationTps to event.metrics.ttftMs,
+                                cancelled = true
+                            )
+                            if (finalMsg.visibleText.isNotBlank()) {
+                                runCatching { onPersistMessage(finalMsg, nowMs + 1L) }
+                            }
                             _uiState.update { it.copy(isGenerating = false) }
                         }
                         is GenerationEvent.Error -> {

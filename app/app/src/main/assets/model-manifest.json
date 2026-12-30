@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-30T15:20:00Z",
+  "updated_at": "2026-12-30T16:30:00Z",
   "models": [
     {
       "model_id": "localmind-qwen3-0.6b-rag-v1-q4km",
-      "display_name": "LocalMind-0.6B (Gọn nhẹ · Khuyên dùng ★)",
+      "display_name": "LocalMind Gọn nhẹ ★",
       "role": "llm",
       "tier": 1,
       "quantization": "Q4_K_M",
@@ -15,11 +15,11 @@
       "prompt_template_version": "1.0",
       "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/localmind-qwen3-0.6b-rag-v1-q4km.gguf",
       "base_model_id": "Qwen/Qwen3-0.6B",
-      "notes": "Gói mặc định siêu nhẹ (378 MB, 88.3 tok/s trên PC). Tự huấn luyện RAG VI/EN (F1 54.6%, Citations 64.2%, Lang 99.5%)."
+      "notes": "Khuyên dùng · 378 MB · Chạy nhanh và mát trên hầu hết điện thoại (từ 4 GB RAM)."
     },
     {
       "model_id": "localmind-qwen3-1.7b-rag-v2-q4km",
-      "display_name": "LocalMind-1.7B v2 (Tự huấn luyện · Nâng cao)",
+      "display_name": "LocalMind Thông minh",
       "role": "llm",
       "tier": 2,
       "quantization": "Q4_K_M",
@@ -30,11 +30,11 @@
       "prompt_template_version": "1.0",
       "download_url": "https://github.com/sussyHoa/LocalMind/releases/download/v1.0.0/localmind-qwen3-1.7b-rag-v2-q4km.gguf",
       "base_model_id": "Qwen/Qwen3-1.7B",
-      "notes": "Tùy chọn chất lượng cao (1.03 GB, F1 68.1%, Citations 90.9%, Lang 99.5%, Abstention 51.2%). Hợp máy RAM 6–16 GB."
+      "notes": "1.03 GB · Trả lời sâu và trích dẫn tài liệu chuẩn hơn. Hợp máy RAM 6 GB trở lên."
     },
     {
       "model_id": "qwen3-0.6b-q4km",
-      "display_name": "Qwen3-0.6B Base (Bản gốc đối chiếu)",
+      "display_name": "Qwen3-0.6B (Bản gốc đối chiếu)",
       "role": "llm",
       "tier": 1,
       "quantization": "Q4_K_M",
@@ -44,11 +44,11 @@
       "default_ctx": 2048,
       "prompt_template_version": "1.0",
       "download_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-      "notes": "Bản gốc tải trực tiếp từ Hugging Face (378 MB) để so sánh hoặc quay lui."
+      "notes": "378 MB · Bản gốc chưa tinh chỉnh (dành cho kiểm thử nâng cao)."
     },
     {
       "model_id": "qwen3-4b-q4km",
-      "display_name": "Qwen3-4B (Flagship 12–16 GB+)",
+      "display_name": "Qwen3 Chuyên sâu (Flagship)",
       "role": "llm",
       "tier": 3,
       "quantization": "Q4_K_M",
@@ -58,7 +58,7 @@
       "default_ctx": 4096,
       "prompt_template_version": "1.0",
       "download_url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-      "notes": "Tùy chọn lớn nhất (2.33 GB) từ Hugging Face cho flagship RAM 12–16 GB+ như OPPO Find X9."
+      "notes": "2.33 GB · Mạnh nhất cho máy RAM 12–16 GB (có thể ấm máy hơn khi hỏi liên tục)."
     }
   ]
 }

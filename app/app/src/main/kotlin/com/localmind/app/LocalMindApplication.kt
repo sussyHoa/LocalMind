@@ -3,12 +3,14 @@ package com.localmind.app
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.work.WorkManager
 import com.localmind.app.core.CrashLogger
 import com.localmind.app.core.HardwareProfiler
 import com.localmind.app.core.ProcessMemoryReader
 import com.localmind.app.data.ModelCatalogRepository
+import com.localmind.app.data.db.ChatMessageEntity
 import com.localmind.app.data.db.ChunkEntity
 import com.localmind.app.data.db.DocumentEntity
 import com.localmind.app.data.db.LocalMindDatabase
@@ -21,15 +23,19 @@ import com.localmind.app.domain.HybridRagRetriever
 import com.localmind.app.domain.IndexedChunk
 import com.localmind.app.domain.PromptBuilder
 import com.localmind.app.domain.PromptTemplates
+import com.localmind.app.domain.RagScope
 import com.localmind.app.inference.LlamaCppEngine
 import com.localmind.app.inference.LlmEngine
 import com.localmind.app.inference.OnnxMultilingualE5Embedder
-import com.localmind.app.inference.VectorCodec
+import com.localmind.app.ui.chat.ChatCitationCodec
+import com.localmind.app.ui.chat.ChatMessageUi
 import com.localmind.app.ui.chat.ChatViewModel
 import com.localmind.app.ui.knowledge.KnowledgeItemUi
 import com.localmind.app.ui.knowledge.KnowledgeViewModel
 import com.localmind.app.ui.models.ModelsBenchmarkViewModel
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import java.io.File
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +54,8 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + coroutineErrorHandler)
 
     val downloadManager = ModelDownloadManager()
+    lateinit var prefs: SharedPreferences
+        private set
 
     lateinit var database: LocalMindDatabase
         private set
@@ -68,9 +76,22 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
     lateinit var modelsViewModel: ModelsBenchmarkViewModel
         private set
 
+    fun saveLastActiveModelId(modelId: String?) {
+        prefs.edit().apply {
+            if (modelId.isNullOrBlank()) remove(KEY_LAST_MODEL_ID) else putString(KEY_LAST_MODEL_ID, modelId)
+        }.apply()
+    }
+
+    fun getLastActiveModelId(): String? = prefs.getString(KEY_LAST_MODEL_ID, null)
+
+    fun saveShowTechMetrics(show: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_TECH_METRICS, show).apply()
+    }
+
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(filesDir)
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         PDFBoxResourceLoader.init(applicationContext)
         database = LocalMindDatabase.getInstance(this)
         embedder = OnnxMultilingualE5Embedder()
@@ -124,11 +145,23 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                     }
                 }
 
-                // Stage 3: Fallback to most recently updated document chunks for meta queries (e.g., "tóm tắt tài liệu")
-                if (ftsHits.isEmpty() && docsById.isNotEmpty()) {
-                    ftsHits = runCatching { database.chunkDao().getRecentChunks(limit = 8) }
-                        .getOrDefault(emptyList())
-                        .map(::toDomainChunk)
+                // Stage 3: Only pull recent/scoped chunks when user focused a doc OR clearly asked about documents
+                val isScoped = ragScope is RagScope.SelectedDocs
+                if (ftsHits.isEmpty() && docsById.isNotEmpty() && (isScoped || FtsQuerySanitizer.isDocumentMetaQuery(query))) {
+                    ftsHits = if (ragScope is RagScope.SelectedDocs && ragScope.documentIds.isNotEmpty()) {
+                        val collected = mutableListOf<ChunkEntity>()
+                        for (docId in ragScope.documentIds) {
+                            collected.addAll(
+                                runCatching { database.chunkDao().getByDocumentId(docId, limit = 8) }
+                                    .getOrDefault(emptyList())
+                            )
+                        }
+                        collected.map(::toDomainChunk)
+                    } else {
+                        runCatching { database.chunkDao().getRecentChunks(limit = 8) }
+                            .getOrDefault(emptyList())
+                            .map(::toDomainChunk)
+                    }
                 }
 
                 val scopedCandidates = ftsHits.map { ch ->
@@ -138,7 +171,7 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                         embedding = null
                     )
                 }
-                val activeCtx = modelsViewModel.uiState.value.selectedCtx
+                val loadedCtx = modelsViewModel.uiState.value.loadedCtx
                 val activeTier = modelsViewModel.uiState.value.profile.activeTier
                 retriever.fuseAndSelect(
                     ftsRanked = ftsHits,
@@ -146,10 +179,25 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                     allCandidates = scopedCandidates,
                     tier = activeTier,
                     scope = ragScope,
-                    maxContextChars = (activeCtx * 1.4).toInt()
+                    maxContextChars = (loadedCtx * 1.4).toInt()
                 )
             },
-            hasDocuments = { database.documentDao().getAll().isNotEmpty() }
+            hasDocuments = { database.documentDao().getAll().isNotEmpty() },
+            onPersistMessage = { msg, createdAtMs ->
+                database.chatDao().upsert(
+                    ChatMessageEntity(
+                        messageId = msg.id,
+                        role = if (msg.isUser) "user" else "assistant",
+                        rawText = msg.visibleText,
+                        thinkingText = msg.thinkingText,
+                        citationsJson = ChatCitationCodec.encode(msg.citations),
+                        createdAtMs = createdAtMs,
+                        generationTps = msg.generationTps ?: 0.0,
+                        ttftMs = msg.ttftMs ?: 0L
+                    )
+                )
+            },
+            onClearPersistedMessages = { database.chatDao().clearAll() }
         )
 
         knowledgeViewModel = KnowledgeViewModel(
@@ -183,6 +231,10 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                         )
                     }
                 )
+            },
+            onDeletePersisted = { docId ->
+                database.chunkDao().deleteByDocumentId(docId)
+                database.documentDao().deleteById(docId)
             }
         )
 
@@ -196,18 +248,68 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
                 mi.availMem
             }
         )
+        modelsViewModel.setShowTechMetrics(prefs.getBoolean(KEY_SHOW_TECH_METRICS, false))
         chatViewModel.setMaxContextCharsProvider {
-            (modelsViewModel.uiState.value.selectedCtx * 1.4).toInt()
+            (modelsViewModel.uiState.value.loadedCtx * 1.4).toInt()
         }
 
         appScope.launch(Dispatchers.IO) {
             runCatching { WorkManager.getInstance(this@LocalMindApplication).cancelAllWork() }
+
+            // Restore documents
             val savedDocs = database.documentDao().getAll().map {
-                KnowledgeItemUi(it.documentId, it.title, it.sourceName, it.isNote, it.pageCount, it.chunkCount, it.status)
+                KnowledgeItemUi(
+                    documentId = it.documentId,
+                    title = it.title,
+                    sourceName = it.sourceName,
+                    isNote = it.isNote,
+                    pageCount = it.pageCount,
+                    chunkCount = it.chunkCount,
+                    status = if (it.status == "Đã lập chỉ mục") "Sẵn sàng" else it.status,
+                    rawContent = it.rawContent
+                )
             }
             knowledgeViewModel.setItems(savedDocs)
-            val modelsDir = java.io.File(filesDir, "models").apply { mkdirs() }
+
+            // Restore chat history
+            val savedChats = runCatching { database.chatDao().getAll() }.getOrDefault(emptyList()).map { e ->
+                ChatMessageUi(
+                    id = e.messageId,
+                    isUser = e.role == "user",
+                    visibleText = e.rawText,
+                    thinkingText = e.thinkingText,
+                    citations = ChatCitationCodec.decode(e.citationsJson).toImmutableList(),
+                    generationTps = if (e.generationTps > 0.0) e.generationTps else null,
+                    ttftMs = if (e.ttftMs > 0L) e.ttftMs else null
+                )
+            }
+            chatViewModel.restoreMessages(savedChats)
+
+            // Scan installed models & auto-reload last active model (or sole installed model)
+            val modelsDir = File(filesDir, "models").apply { mkdirs() }
             modelsViewModel.refreshInstalledFiles(modelsDir)
+            val installed = modelsViewModel.uiState.value.installedFiles
+            val lastId = getLastActiveModelId()
+            val candidateId = when {
+                lastId != null && installed.containsKey(lastId) -> lastId
+                installed.size == 1 -> installed.keys.first()
+                else -> null
+            }
+            if (candidateId != null && !llmEngine.isLoaded) {
+                val file = File(modelsDir, "$candidateId.gguf")
+                if (file.exists()) {
+                    val item = catalogRepo.allModels().firstOrNull { it.modelId == candidateId }
+                    val ok = modelsViewModel.activateLocalModel(
+                        modelId = candidateId,
+                        filePath = file.absolutePath,
+                        fileSizeBytes = file.length(),
+                        shaVerified = item != null && !item.hasPlaceholderSha
+                    )
+                    if (ok) {
+                        chatViewModel.setActiveModel(item?.displayName ?: candidateId, true)
+                    }
+                }
+            }
         }
     }
 
@@ -217,7 +319,13 @@ class LocalMindApplication : Application(), ComponentCallbacks2 {
             level = level,
             releaseEmbedder = { embedder.close() },
             unloadLlm = { llmEngine.unloadModel() },
-            onLlmUnloaded = { chatViewModel.setActiveModel("Chưa nạp model (đã giải phóng RAM)", false) }
+            onLlmUnloaded = { chatViewModel.setActiveModel("Đã tạm giải phóng RAM", false) }
         )
+    }
+
+    companion object {
+        private const val PREFS_NAME = "localmind_prefs"
+        private const val KEY_LAST_MODEL_ID = "last_active_model_id"
+        private const val KEY_SHOW_TECH_METRICS = "show_tech_metrics"
     }
 }

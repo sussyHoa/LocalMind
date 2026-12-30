@@ -36,6 +36,7 @@ class ModelDownloadManager(
         item: ModelCatalogItem,
         modelsDir: File,
         onProgress: (progressPct: Int, downloadedBytes: Long, totalBytes: Long, speedMbps: Double) -> Unit,
+        onVerifying: () -> Unit = {},
         onSuccess: (File) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -74,6 +75,7 @@ class ModelDownloadManager(
 
                 call.execute().use { resp ->
                     if (resp.code == 416 && existingBytes > 0L) {
+                        onVerifying()
                         finalizeOrFail(partFile, destFile, item.sha256, onSuccess, onError)
                         return@launch
                     }
@@ -118,6 +120,7 @@ class ModelDownloadManager(
 
                 ensureActive()
                 onProgress(100, partFile.length(), maxOf(item.sizeBytes, partFile.length()), 0.0)
+                onVerifying()
                 finalizeOrFail(partFile, destFile, item.sha256, onSuccess, onError)
             } catch (ce: CancellationException) {
                 throw ce

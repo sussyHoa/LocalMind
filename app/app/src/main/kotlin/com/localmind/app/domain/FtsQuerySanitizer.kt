@@ -32,6 +32,21 @@ object FtsQuerySanitizer {
         return tokens.joinToString(" ") { "\"$it\"" }
     }
 
+    private val DOC_META_PHRASES = listOf(
+        "tai lieu", "tom tat", "y chinh", "ghi chu", "pdf", "file",
+        "trang", "noi dung", "chuong", "ten gi", "on tap",
+        "summarize", "summary", "document", "note", "key points", "quiz"
+    )
+
+    /** True when the user clearly asks about their notes/documents (vs casual chat like "xin chào" or "2+2"). */
+    fun isDocumentMetaQuery(rawQuery: String): Boolean {
+        val norm = VietnameseNormalizer.normalize(rawQuery)
+        if (norm.isBlank()) return false
+        return DOC_META_PHRASES.any { phrase ->
+            Regex("(^|[^\\p{L}\\p{N}])${Regex.escape(phrase)}([^\\p{L}\\p{N}]|$)").containsMatchIn(norm)
+        }
+    }
+
     /** Broad accent-stripped OR query ignoring conversational/meta words (e.g. "tóm tắt ý chính trong tài liệu"). */
     fun sanitizeOrQuery(rawQuery: String): String {
         val asciiLower = VietnameseNormalizer.normalize(rawQuery)

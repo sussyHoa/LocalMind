@@ -7,6 +7,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -14,10 +19,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import com.localmind.app.core.CrashLogger
 import com.localmind.app.data.download.ImportResult
 import com.localmind.app.data.download.LocalGgufImporter
@@ -42,7 +52,6 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var app: LocalMindApplication
-    private var pendingCustomModel by mutableStateOf<Pair<File, String>?>(null)
     private var lastCrashLog by mutableStateOf<String?>(null)
 
     private val importDocumentLauncher = registerForActivityResult(
@@ -65,14 +74,36 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             LocalMindTheme {
+                val modelsState by app.modelsViewModel.uiState.collectAsState()
+
                 LocalMindApp(
-                    isSupportedDevice = app.modelsViewModel.uiState.value.profile.isSupported,
+                    isSupportedDevice = modelsState.profile.isSupported,
                     chatViewModel = app.chatViewModel,
                     knowledgeViewModel = app.knowledgeViewModel,
                     modelsViewModel = app.modelsViewModel,
                     onCreateNote = { title, body ->
                         app.appScope.launch(Dispatchers.IO) {
                             app.knowledgeViewModel.saveMarkdownNote(title, body)
+                        }
+                    },
+                    onUpdateNote = { docId, title, body ->
+                        app.appScope.launch(Dispatchers.IO) {
+                            app.knowledgeViewModel.saveMarkdownNote(title, body, existingId = docId)
+                        }
+                    },
+                    onDeleteKnowledgeItem = { docId ->
+                        app.appScope.launch(Dispatchers.IO) {
+                            app.knowledgeViewModel.deleteDocument(docId)
+                            val focused = app.chatViewModel.uiState.value.ragScope
+                            if (focused is com.localmind.app.domain.RagScope.SelectedDocs && docId in focused.documentIds) {
+                                app.chatViewModel.clearDocumentFocus()
+                            }
+                        }
+                    },
+                    onLoadDocumentPreview = { item ->
+                        withContext(Dispatchers.IO) {
+                            val chunks = app.database.chunkDao().getByDocumentId(item.documentId, limit = 12)
+                            chunks.joinToString("\n\n") { it.contentRaw }
                         }
                     },
                     onImportDocument = {
@@ -85,26 +116,40 @@ class MainActivity : ComponentActivity() {
                     onCancelDownload = { modelId -> cancelDownload(modelId) },
                     onActivateInstalledModel = { modelId -> activateInstalledModel(modelId) },
                     onDeleteInstalledModel = { modelId -> deleteInstalledModel(modelId) },
+                    onToggleShowTechMetrics = { show ->
+                        app.modelsViewModel.setShowTechMetrics(show)
+                        app.saveShowTechMetrics(show)
+                    },
+                    onReloadActiveModel = {
+                        val modelsDir = File(filesDir, "models")
+                        app.appScope.launch(Dispatchers.IO) {
+                            app.modelsViewModel.reloadActiveModel(modelsDir) { label, loaded ->
+                                app.chatViewModel.setActiveModel(label, loaded)
+                            }
+                        }
+                    },
                     onRunBenchmark = {
                         app.appScope.launch(Dispatchers.IO) {
-                            app.modelsViewModel.runBenchmark()
+                            app.modelsViewModel.runBenchmark(
+                                isChatGenerating = app.chatViewModel.uiState.value.isGenerating
+                            )
                         }
                     }
                 )
 
-                pendingCustomModel?.let { (file, sha) ->
+                modelsState.pendingCustomModel?.let { (file, sha) ->
                     AlertDialog(
                         onDismissRequest = {
                             file.delete()
-                            pendingCustomModel = null
+                            app.modelsViewModel.setPendingCustomModel(null)
                         },
                         title = { Text("Model tùy chỉnh chưa xác thực") },
                         text = {
-                            Text("File ${file.name} không khớp mã SHA-256 có sẵn trong danh mục.\nSHA-256: ${sha.take(16)}...\nBạn vẫn muốn nạp file này?")
+                            Text("File ${file.name} không nằm trong danh mục mặc định.\nSHA-256: ${sha.take(16)}...\nBạn vẫn muốn dùng file này?")
                         },
                         confirmButton = {
                             Button(onClick = {
-                                pendingCustomModel = null
+                                app.modelsViewModel.setPendingCustomModel(null)
                                 app.appScope.launch(Dispatchers.IO) {
                                     val ok = app.modelsViewModel.activateLocalModel(
                                         modelId = file.nameWithoutExtension,
@@ -112,32 +157,57 @@ class MainActivity : ComponentActivity() {
                                         fileSizeBytes = file.length(),
                                         shaVerified = false
                                     )
-                                    if (ok) app.chatViewModel.setActiveModel(file.name, true)
+                                    if (ok) {
+                                        app.saveLastActiveModelId(file.nameWithoutExtension)
+                                        app.chatViewModel.setActiveModel(file.name, true)
+                                    }
                                 }
                             }) { Text("Nạp model") }
                         },
                         dismissButton = {
                             TextButton(onClick = {
                                 file.delete()
-                                pendingCustomModel = null
+                                app.modelsViewModel.setPendingCustomModel(null)
                             }) { Text("Hủy & xóa") }
                         }
                     )
                 }
 
                 lastCrashLog?.let { crashText ->
+                    var showDetails by remember { mutableStateOf(false) }
+                    val clipboard = LocalClipboardManager.current
                     AlertDialog(
                         onDismissRequest = { lastCrashLog = null },
-                        title = { Text("Báo cáo lỗi lần trước") },
+                        title = { Text("Ứng dụng vừa gặp sự cố") },
                         text = {
-                            Text(
-                                text = crashText,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.verticalScroll(rememberScrollState())
-                            )
+                            Column {
+                                Text(
+                                    "Lần mở trước ứng dụng đã bị đóng đột ngột. Bạn có thể sao chép báo cáo lỗi để gửi nhà phát triển.",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(onClick = { showDetails = !showDetails }) {
+                                    Text(if (showDetails) "Ẩn chi tiết kỹ thuật" else "Xem chi tiết kỹ thuật")
+                                }
+                                AnimatedVisibility(visible = showDetails) {
+                                    Text(
+                                        text = crashText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier
+                                            .heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    )
+                                }
+                            }
                         },
                         confirmButton = {
-                            Button(onClick = { lastCrashLog = null }) { Text("Đóng") }
+                            Button(onClick = {
+                                clipboard.setText(AnnotatedString(crashText))
+                                lastCrashLog = null
+                            }) { Text("Sao chép & đóng") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { lastCrashLog = null }) { Text("Đóng") }
                         }
                     )
                 }
@@ -159,6 +229,23 @@ class MainActivity : ComponentActivity() {
         return String(header, Charsets.US_ASCII) == "%PDF-"
     }
 
+    private fun readBoundedText(uri: Uri, maxBytes: Int = MAX_TEXT_IMPORT_BYTES): String {
+        val stream = contentResolver.openInputStream(uri) ?: return ""
+        return stream.use { input ->
+            val buf = ByteArray(maxBytes + 1)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n <= 0) break
+                total += n
+            }
+            if (total > maxBytes) {
+                throw IllegalArgumentException("File văn bản vượt quá giới hạn 5 MB.")
+            }
+            String(buf, 0, total, Charsets.UTF_8)
+        }
+    }
+
     private fun handleImportDocument(uri: Uri) {
         val rawName = queryDisplayName(uri)
         val fileName = LocalGgufImporter.sanitizeFileName(rawName)
@@ -167,12 +254,16 @@ class MainActivity : ComponentActivity() {
         val docId = "doc-${UUID.randomUUID()}"
 
         app.appScope.launch(Dispatchers.IO) {
+            app.knowledgeViewModel.setIndexing(true)
             try {
                 val isPdf = ext == "pdf" || mime.equals("application/pdf", ignoreCase = true)
                 val result: ParseResult = if (isPdf) {
                     val tempFile = File(cacheDir, "$docId.pdf")
                     val input = contentResolver.openInputStream(uri)
-                        ?: return@launch
+                        ?: run {
+                            app.knowledgeViewModel.reportError("Không mở được file đã chọn.")
+                            return@launch
+                        }
                     input.use { stream -> FileOutputStream(tempFile).use { out -> stream.copyTo(out) } }
                     try {
                         if (!hasPdfMagic(tempFile)) {
@@ -193,7 +284,7 @@ class MainActivity : ComponentActivity() {
                         tempFile.delete()
                     }
                 } else {
-                    val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+                    val text = readBoundedText(uri)
                     if (ext == "md" || ext == "markdown" || mime.contains("markdown")) {
                         MarkdownDocumentParser(app.chunker).parseContent(text, docId, fileName)
                     } else {
@@ -201,50 +292,48 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                withContext(Dispatchers.Main) {
-                    when (result) {
-                        is ParseResult.NoExtractableText -> app.knowledgeViewModel.reportScannedPdfNotice(fileName)
-                        is ParseResult.Error -> app.knowledgeViewModel.reportScannedPdfNotice(fileName)
-                        is ParseResult.Success -> {
-                            val item = KnowledgeItemUi(
-                                documentId = docId,
-                                title = fileName.substringBeforeLast('.'),
-                                sourceName = fileName,
+                when (result) {
+                    is ParseResult.NoExtractableText -> {
+                        if (isPdf) app.knowledgeViewModel.reportScannedPdfNotice(fileName)
+                        else app.knowledgeViewModel.reportError("File $fileName không có nội dung văn bản.")
+                    }
+                    is ParseResult.Error -> app.knowledgeViewModel.reportError(result.message)
+                    is ParseResult.Success -> {
+                        val item = KnowledgeItemUi(
+                            documentId = docId,
+                            title = fileName.substringBeforeLast('.'),
+                            sourceName = fileName,
+                            isNote = false,
+                            pageCount = result.pageCount,
+                            chunkCount = result.chunks.size,
+                            status = "Sẵn sàng"
+                        )
+                        app.database.documentDao().upsert(
+                            com.localmind.app.data.db.DocumentEntity(
+                                documentId = item.documentId,
+                                title = item.title,
+                                sourceName = item.sourceName,
+                                mimeType = if (isPdf) "application/pdf" else if (ext == "md") "text/markdown" else "text/plain",
                                 isNote = false,
-                                pageCount = result.pageCount,
-                                chunkCount = result.chunks.size,
-                                status = "Đã lập chỉ mục"
+                                pageCount = item.pageCount,
+                                chunkCount = item.chunkCount,
+                                status = item.status
                             )
-                            withContext(Dispatchers.IO) {
-                                app.database.documentDao().upsert(
-                                    com.localmind.app.data.db.DocumentEntity(
-                                        documentId = item.documentId,
-                                        title = item.title,
-                                        sourceName = item.sourceName,
-                                        mimeType = if (isPdf) "application/pdf" else if (ext == "md") "text/markdown" else "text/plain",
-                                        isNote = false,
-                                        pageCount = item.pageCount,
-                                        chunkCount = item.chunkCount,
-                                        status = item.status
-                                    )
-                                )
-                                app.database.chunkDao().insertAll(
-                                    result.chunks.map { ch ->
-                                        com.localmind.app.data.db.ChunkEntity(
-                                            ch.chunkId, ch.documentId, ch.sourceName, ch.chunkIndex,
-                                            ch.contentRaw, ch.contentNormalized, ch.pageNumber, ch.headingPath
-                                        )
-                                    }
+                        )
+                        app.database.chunkDao().insertAll(
+                            result.chunks.map { ch ->
+                                com.localmind.app.data.db.ChunkEntity(
+                                    ch.chunkId, ch.documentId, ch.sourceName, ch.chunkIndex,
+                                    ch.contentRaw, ch.contentNormalized, ch.pageNumber, ch.headingPath
                                 )
                             }
-                            app.knowledgeViewModel.setItems(app.knowledgeViewModel.uiState.value.items + item)
-                        }
+                        )
+                        app.knowledgeViewModel.setItems(app.knowledgeViewModel.uiState.value.items + item)
+                        app.knowledgeViewModel.setIndexing(false)
                     }
                 }
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    app.knowledgeViewModel.reportScannedPdfNotice("$fileName (lỗi: ${e.message})")
-                }
+                app.knowledgeViewModel.reportError("Không thể nhập $fileName: ${e.message ?: "lỗi đọc file"}")
             }
         }
     }
@@ -263,13 +352,10 @@ class MainActivity : ComponentActivity() {
 
                 if (!LocalGgufImporter.hasGgufMagic(partFile)) {
                     partFile.delete()
-                    withContext(Dispatchers.Main) {
-                        app.modelsViewModel.setStatusMessage("File $safeName không đúng định dạng GGUF.")
-                    }
+                    app.modelsViewModel.setStatusMessage("File $safeName không đúng định dạng GGUF.")
                     return@launch
                 }
 
-                // Avoid overwriting an actively mmap'd model file
                 if (app.llmEngine.activeModelPath == destFile.absolutePath) {
                     app.llmEngine.unloadModel()
                 }
@@ -297,26 +383,23 @@ class MainActivity : ComponentActivity() {
                             fileSizeBytes = finalFile.length(),
                             shaVerified = true
                         )
-                        if (ok) app.chatViewModel.setActiveModel(res.catalogItem.displayName, true)
+                        if (ok) {
+                            app.saveLastActiveModelId(res.catalogItem.modelId)
+                            app.chatViewModel.setActiveModel(res.catalogItem.displayName, true)
+                        }
                     }
                     is ImportResult.UnverifiedCustom -> {
                         app.modelsViewModel.refreshInstalledFiles(modelsDir)
-                        withContext(Dispatchers.Main) {
-                            pendingCustomModel = res.file to res.sha256
-                        }
+                        app.modelsViewModel.setPendingCustomModel(res.file to res.sha256)
                     }
                     is ImportResult.Failed -> {
-                        withContext(Dispatchers.Main) {
-                            app.chatViewModel.setActiveModel(res.reason, false)
-                            app.modelsViewModel.setStatusMessage(res.reason)
-                        }
+                        app.chatViewModel.setActiveModel(res.reason, false)
+                        app.modelsViewModel.setStatusMessage(res.reason)
                     }
                 }
             } catch (e: Exception) {
                 partFile.delete()
-                withContext(Dispatchers.Main) {
-                    app.modelsViewModel.setStatusMessage("Lỗi import: ${e.message}")
-                }
+                app.modelsViewModel.setStatusMessage("Lỗi import: ${e.message}")
             }
         }
     }
@@ -338,6 +421,9 @@ class MainActivity : ComponentActivity() {
                     ModelDownloadState.Downloading(pct, downloaded, total, speed)
                 )
             },
+            onVerifying = {
+                app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Verifying)
+            },
             onSuccess = { destFile ->
                 app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
                 app.modelsViewModel.refreshInstalledFiles(modelsDir)
@@ -349,15 +435,16 @@ class MainActivity : ComponentActivity() {
                         shaVerified = true
                     )
                     if (ok) {
+                        app.saveLastActiveModelId(modelId)
                         app.chatViewModel.setActiveModel(item.displayName, true)
                     }
                 } else {
-                    app.modelsViewModel.setStatusMessage("Đã tải xong ${item.displayName} (SHA-256 hợp lệ).")
+                    app.modelsViewModel.setStatusMessage("Đã tải xong ${item.displayName}.")
                 }
             },
             onError = { error ->
                 app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Failed(error))
-                app.modelsViewModel.setStatusMessage("Lỗi tải $modelId: $error")
+                app.modelsViewModel.setStatusMessage("Lỗi tải: $error")
             }
         )
     }
@@ -366,7 +453,7 @@ class MainActivity : ComponentActivity() {
         val modelsDir = File(filesDir, "models")
         app.downloadManager.cancelDownload(modelId, modelsDir)
         app.modelsViewModel.updateDownloadState(modelId, ModelDownloadState.Idle)
-        app.modelsViewModel.setStatusMessage("Đã hủy tải $modelId.")
+        app.modelsViewModel.setStatusMessage("Đã hủy tải.")
     }
 
     private fun activateInstalledModel(modelId: String) {
@@ -374,7 +461,7 @@ class MainActivity : ComponentActivity() {
         val file = File(modelsDir, "$modelId.gguf")
         if (!file.exists()) {
             app.modelsViewModel.refreshInstalledFiles(modelsDir)
-            app.modelsViewModel.setStatusMessage("Không tìm thấy file $modelId.gguf trên máy.")
+            app.modelsViewModel.setStatusMessage("Không tìm thấy file model trên máy.")
             return
         }
         val item = app.catalogRepo.allModels().firstOrNull { it.modelId == modelId }
@@ -386,6 +473,7 @@ class MainActivity : ComponentActivity() {
                 shaVerified = item != null && !item.hasPlaceholderSha
             )
             if (ok) {
+                app.saveLastActiveModelId(modelId)
                 app.chatViewModel.setActiveModel(item?.displayName ?: modelId, true)
             }
         }
@@ -394,11 +482,18 @@ class MainActivity : ComponentActivity() {
     private fun deleteInstalledModel(modelId: String) {
         val modelsDir = File(filesDir, "models")
         app.appScope.launch(Dispatchers.IO) {
+            if (app.getLastActiveModelId() == modelId) {
+                app.saveLastActiveModelId(null)
+            }
             app.modelsViewModel.deleteInstalledModel(
                 modelId = modelId,
                 modelsDir = modelsDir,
-                onUnloaded = { app.chatViewModel.setActiveModel("Chưa nạp model", false) }
+                onUnloaded = { app.chatViewModel.setActiveModel("Chưa có trợ lý AI", false) }
             )
         }
+    }
+
+    companion object {
+        private const val MAX_TEXT_IMPORT_BYTES = 5 * 1024 * 1024
     }
 }
